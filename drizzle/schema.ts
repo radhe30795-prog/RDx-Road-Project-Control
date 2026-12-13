@@ -419,6 +419,29 @@ export type EmbChangeLog = typeof embChangeLog.$inferSelect;
 export type InsertEmbChangeLog = typeof embChangeLog.$inferInsert;
 
 /**
+ * 4D-e. BILLED CUMULATIVE (APPROVED) per project (2026-12-13).
+ * Admin/GM-entered department-approved billed gross cumulative (label,
+ * amount, as-on date, source ref) shown beside the ERP cumulative
+ * (Approved e-MB + opening) so the pending deduction/adjustment
+ * difference is visible. One row per project, no amount is seeded —
+ * the user enters it himself.
+ */
+export const embBilledCumulative = mysqlTable("emb_billed_cumulative", {
+  id: int("id").autoincrement().primaryKey(),
+  projectId: int("projectId").notNull(),
+  label: varchar("label", { length: 255 }).default("Billed Cumulative (Approved)").notNull(),
+  grossAmount: decimal("grossAmount", { precision: 16, scale: 2 }).notNull(),
+  asOnDate: varchar("asOnDate", { length: 20 }),
+  sourceRef: varchar("sourceRef", { length: 255 }),
+  enteredBy: varchar("enteredBy", { length: 255 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type EmbBilledCumulative = typeof embBilledCumulative.$inferSelect;
+export type InsertEmbBilledCumulative = typeof embBilledCumulative.$inferInsert;
+
+/**
  * 4E. MATERIAL CONSUMPTION VARIANCE
  */
 export const materialVariances = mysqlTable("material_variances", {
@@ -450,7 +473,8 @@ export const billing = mysqlTable("billing", {
   id: int("id").autoincrement().primaryKey(),
   billId: varchar("billId", { length: 50 }).notNull().unique(),
   projectId: int("projectId").notNull(),
-  roadId: int("roadId").notNull(),
+  // Null = project-wide cumulative bill record (e.g. 4th RA across all roads)
+  roadId: int("roadId"),
   billType: varchar("billType", { length: 100 }).notNull(), // RA Bill 1, RA Bill 2, Final Bill, etc.
   measurementStatus: mysqlEnum("measurementStatus", ["Pending", "In Progress", "Completed"]).default("Pending").notNull(),
   quantityCalculationStatus: mysqlEnum("quantityCalculationStatus", ["Pending", "In Progress", "Completed"]).default("Pending").notNull(),
@@ -473,6 +497,8 @@ export const billing = mysqlTable("billing", {
   periodFrom: varchar("periodFrom", { length: 20 }),
   periodTo: varchar("periodTo", { length: 20 }),
   grossAmount: decimal("grossAmount", { precision: 16, scale: 2 }).default("0.00"),
+  // Below-abstract amount as entered from the department Bill Form
+  belowAmount: decimal("belowAmount", { precision: 16, scale: 2 }).default("0.00"),
   gstAmount: decimal("gstAmount", { precision: 16, scale: 2 }).default("0.00"),
   retentionAmount: decimal("retentionAmount", { precision: 16, scale: 2 }).default("0.00"),
   netPayable: decimal("netPayable", { precision: 16, scale: 2 }).default("0.00"),

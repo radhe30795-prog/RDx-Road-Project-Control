@@ -10,6 +10,8 @@ import {
   type OpeningImportPreview,
   type OpeningImportRow,
 } from "../../../shared/embOpeningImport";
+import { cumulativeExecutedAmount } from "../../../shared/openingPropagation";
+import BilledCumulativeCard from "./BilledCumulativeCard";
 
 /**
  * OMMAS-level e-MB Phase 2 sections (2026-12-13): Opening Balance,
@@ -60,6 +62,19 @@ export default function EmbPhase2Sections(props: {
     { projectId: projectId ?? 0 },
     { enabled: !!projectId }
   );
+
+  // Cumulative executed gross = paper-MB opening + Approved e-MB.
+  const cumulative = useMemo(() => {
+    const approvedEmbAmount = (allMeasurements || [])
+      .filter((m: any) => m.mb.status === "Approved")
+      .reduce((s: number, m: any) => s + parseFloat(String(m.mb.amount || 0)), 0);
+    const openingAmount = (openingRows || []).reduce(
+      (s: number, r: any) =>
+        s + parseFloat(String(r.opening?.openingQty || 0)) * parseFloat(String(r.boq?.rate || 0)),
+      0
+    );
+    return cumulativeExecutedAmount({ approvedEmbAmount, openingAmount });
+  }, [allMeasurements, openingRows]);
 
   const saveOpening = trpc.measurements.saveOpeningBalance.useMutation();
   const importOpening = trpc.measurements.importOpeningBalances.useMutation();
@@ -138,12 +153,15 @@ export default function EmbPhase2Sections(props: {
       toast.success(
         `Opening balance import done: ${res.created} created, ${res.updated} updated` +
         (res.skippedExisting ? `, ${res.skippedExisting} skipped (existing)` : "") +
-        (res.unmatched?.length ? `, ${res.unmatched.length} unmatched` : "") + "."
+        (res.unmatched?.length ? `, ${res.unmatched.length} unmatched` : "") +
+        ". BOQ executed, road progress and dashboard updated automatically."
       );
       setImportPreview(null);
       setImportRows([]);
       refetchOpening(); refetchDeviation();
       utils.measurements.list.invalidate();
+      utils.boq.list.invalidate();
+      utils.dashboard.getStats.invalidate();
     } catch (err: any) {
       toast.error(err.message || "Opening balance import failed");
     }
@@ -192,10 +210,12 @@ export default function EmbPhase2Sections(props: {
         asOnDate: obDate || undefined, sourceRef: obSource.trim() || undefined,
         remarks: obRemarks.trim() || undefined,
       });
-      toast.success("Opening balance saved. It will appear in RA abstract Previous quantity.");
+      toast.success("Opening balance saved. RA Previous, BOQ executed, road progress and dashboard updated automatically.");
       setObQty(""); setObSource(""); setObRemarks("");
       refetchOpening(); refetchDeviation();
       utils.measurements.list.invalidate();
+      utils.boq.list.invalidate();
+      utils.dashboard.getStats.invalidate();
     } catch (err: any) {
       toast.error(err.message || "Failed to save opening balance");
     }
@@ -340,6 +360,42 @@ export default function EmbPhase2Sections(props: {
               Previous quantity in every RA abstract will double.
             </span>
           </div>
+
+          <div className="border-2 border-emerald-200 bg-emerald-50/50 rounded-lg p-3 flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 block">
+                Cumulative executed (Opening + Approved e-MB)
+              </span>
+              <span className="text-2xl font-black text-slate-900">
+                ₹{(cumulative.cumulativeAmount / 10000000).toFixed(2)} Cr
+              </span>
+              <span className="text-[11px] text-slate-500 block">
+                ₹{fmt(cumulative.cumulativeAmount, 0)} — ERP executed gross before pending
+                deduction in the next RA bill; not claimed equal to the department Bill Form total.
+              </span>
+            </div>
+            <div className="text-xs text-slate-600 space-y-1">
+              <div>
+                Paper-MB opening:{" "}
+                <strong className="text-slate-900">
+                  ₹{(cumulative.openingAmount / 10000000).toFixed(2)} Cr
+                </strong>{" "}
+                ({(openingRows || []).length} items)
+              </div>
+              <div>
+                + Approved e-MB:{" "}
+                <strong className="text-slate-900">
+                  ₹{(cumulative.approvedEmbAmount / 10000000).toFixed(2)} Cr
+                </strong>
+              </div>
+            </div>
+          </div>
+
+          <BilledCumulativeCard
+            projectId={projectId}
+            erpCumulativeAmount={cumulative.cumulativeAmount}
+            isAdmin={isAdmin}
+          />
 
           {isAdmin && (
             <div className="border border-slate-200 rounded-lg p-3 space-y-3 bg-slate-50">

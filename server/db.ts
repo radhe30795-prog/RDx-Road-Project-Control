@@ -10,7 +10,7 @@ import {
   grnEntries, InsertGrnEntry,
   materialIssues, InsertMaterialIssue,
   measurementEntries, InsertMeasurementEntry, measurementAuditLog,
-  embOpeningBalances, embDeviations, embChangeLog,
+  embOpeningBalances, embDeviations, embChangeLog, embBilledCumulative,
   materialVariances, InsertMaterialVariance,
   raBillLines, InsertRaBillLine,
   subcontractors, InsertSubcontractor,
@@ -70,6 +70,13 @@ import {
   matchOpeningImport,
   type OpeningImportRow,
 } from "../shared/embOpeningImport";
+import {
+  boqBalanceQty,
+  executedWithOpening,
+  mergeExecutedByItem,
+  roadProgressPercent,
+  theoreticalConsumptionQty,
+} from "../shared/openingPropagation";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -731,6 +738,9 @@ export async function appendDailyProgressPhoto(clientDraftId: string, photo: Rec
 export async function getBoqItems(projectId?: number, roadId?: number) {
   const db = await getDb();
   if (!db) return [];
+  // Opening self-heal: executed/balance shown here always include the
+  // paper-MB opening, even for rows imported before propagation existed.
+  await healOpeningPropagation(db, projectId);
   const rows = await db.select({
     boq: boqItems,
     road: roads,
@@ -1047,12 +1057,16 @@ async function approvedQtyByBoqItem(db: any, projectId?: number): Promise<Map<nu
   return map;
 }
 
-async function openingQtyByBoqItem(db: any, projectId: number): Promise<Map<number, number>> {
+async function openingQtyByBoqItem(db: any, projectId?: number): Promise<Map<number, number>> {
   const map = new Map<number, number>();
   try {
-    const rows = await db.select().from(embOpeningBalances)
-      .where(eq(embOpeningBalances.projectId, projectId));
-    for (const r of rows) map.set(r.boqItemId, parseFloat(String(r.openingQty || 0)));
+    const rows = projectId
+      ? await db.select().from(embOpeningBalances)
+          .where(eq(embOpeningBalances.projectId, projectId))
+      : await db.select().from(embOpeningBalances);
+    for (const r of rows) {
+      map.set(r.boqItemId, (map.get(r.boqItemId) || 0) + parseFloat(String(r.openingQty || 0)));
+    }
   } catch (err) {
     // Pre-migration safety: no opening table yet = zero opening, export unchanged.
     console.warn("[e-MB opening] table unavailable, treating opening as zero", err);
@@ -1072,6 +1086,158 @@ async function sanctionedQtyByBoqItem(db: any, projectId: number): Promise<Map<n
     console.warn("[e-MB deviation] table unavailable, treating sanctioned as zero", err);
   }
   return map;
+}
+
+/**
+ * Opening-balance propagation: stored BOQ executedQuantity is the single
+ * source every screen reads (BOQ page qty/%/remaining + executed amount,
+ * road progress -> dashboard overall/road-wise %, reports/PDF, RA bill
+ * generation, activity sync chapter %). So executed is kept equal to
+ * opening + Approved e-MB for every item that has an opening balance,
+ * and affected roads' progress is recomputed value-weighted (same
+ * formula as "Sync BOQ from e-MB"). Called automatically on opening
+ * save / bulk import / delete, and self-healing on dashboard + BOQ list
+ * load (covers opening rows imported before this propagation existed).
+ * Items without an opening balance are never touched here, so with zero
+ * opening the behaviour is identical to before. Note: a manual executed
+ * edit on an opening item is overwritten back to opening + Approved,
+ * because that is the definition RA abstract/deviation already use.
+ */
+async function propagateOpeningToBoq(
+  db: any,
+  opts: { projectId?: number; boqItemIds?: number[] } = {}
+): Promise<{ itemsUpdated: number; roadsUpdated: number }> {
+  const opening = await openingQtyByBoqItem(db, opts.projectId);
+  const targets = new Set<number>(opts.boqItemIds || []);
+  for (const id of Array.from(opening.keys())) targets.add(id);
+  if (targets.size === 0) return { itemsUpdated: 0, roadsUpdated: 0 };
+
+  const approved = await approvedQtyByBoqItem(db, opts.projectId);
+  const boqRows = await db.select().from(boqItems);
+  const boqById = new Map<number, any>(boqRows.map((b: any) => [b.id, b]));
+
+  let itemsUpdated = 0;
+  const affectedRoadIds = new Set<number>();
+  const executedById = new Map<number, number>();
+  for (const id of Array.from(targets)) {
+    const boq = boqById.get(id);
+    if (!boq) continue;
+    if (opts.projectId && boq.projectId !== opts.projectId) continue;
+    const executed = executedWithOpening({
+      openingQty: opening.get(id) || 0,
+      approvedQty: approved.get(id) || 0,
+    });
+    executedById.set(id, executed);
+    const balance = boqBalanceQty(parseFloat(String(boq.contractQuantity || 0)), executed);
+    const storedExec = parseFloat(String(boq.executedQuantity || 0));
+    const storedBal = parseFloat(String(boq.balanceQuantity || 0));
+    if (Math.abs(storedExec - executed) > 0.0005 || Math.abs(storedBal - balance) > 0.0005) {
+      await db.update(boqItems).set({
+        executedQuantity: executed.toFixed(3),
+        balanceQuantity: balance.toFixed(3),
+      }).where(eq(boqItems.id, id));
+      itemsUpdated++;
+      if (boq.roadId) affectedRoadIds.add(boq.roadId);
+    }
+  }
+
+  // Road progress from the full BOQ of each affected road, using the
+  // freshly propagated executed quantities.
+  let roadsUpdated = 0;
+  for (const roadId of Array.from(affectedRoadIds)) {
+    const items = boqRows
+      .filter((b: any) => b.roadId === roadId)
+      .map((b: any) => ({
+        contractQty: parseFloat(String(b.contractQuantity || 0)),
+        executedQty: executedById.has(b.id)
+          ? executedById.get(b.id)!
+          : parseFloat(String(b.executedQuantity || 0)),
+        rate: parseFloat(String(b.rate || 0)),
+      }));
+    const pct = roadProgressPercent(items);
+    if (pct === null) continue;
+    await db.update(roads).set({ progress: pct.toFixed(2) }).where(eq(roads.id, roadId));
+    roadsUpdated++;
+  }
+  return { itemsUpdated, roadsUpdated };
+}
+
+/**
+ * Self-heal wrapper for read paths (dashboard stats, BOQ list): opening
+ * rows imported before propagation existed still reach BOQ executed /
+ * road progress with no button press. No opening rows = no writes and
+ * no behaviour change. Failures are logged, never break the read.
+ */
+async function healOpeningPropagation(db: any, projectId?: number) {
+  try {
+    await propagateOpeningToBoq(db, { projectId });
+  } catch (err) {
+    console.warn("[e-MB opening propagation] self-heal skipped", err);
+  }
+}
+
+/** Router-facing heal (e.g. before activity sync reads BOQ executed). */
+export async function healOpeningPropagationForProject(projectId?: number) {
+  const db = await getDb();
+  if (!db) return;
+  await healOpeningPropagation(db, projectId);
+}
+
+/**
+ * "Sync BOQ from e-MB" recalculation. Executed = opening + Approved for
+ * the union of both item sets — opening-only items are included and the
+ * opening is never overwritten by the Approved sum alone. With zero
+ * opening this updates exactly the Approved items, as before.
+ */
+export async function recalcBoqExecutedFromEmb() {
+  const db = await getDb();
+  if (!db) throw new Error("Database not connected");
+  const opening = await openingQtyByBoqItem(db);
+  const approved = await approvedQtyByBoqItem(db);
+  const executedByItem = mergeExecutedByItem(opening, approved);
+
+  const boqRows = await db.select().from(boqItems);
+  const boqById = new Map<number, any>(boqRows.map((b: any) => [b.id, b]));
+  let updated = 0;
+  for (const [id, executed] of Array.from(executedByItem.entries())) {
+    const boq = boqById.get(id);
+    if (!boq) continue;
+    const balance = boqBalanceQty(parseFloat(String(boq.contractQuantity || 0)), executed);
+    await db.update(boqItems).set({
+      executedQuantity: executed.toFixed(3),
+      balanceQuantity: balance.toFixed(3),
+    }).where(eq(boqItems.id, id));
+    updated++;
+  }
+
+  // Road progress (value-weighted BOQ %), all roads with priced BOQ.
+  const byRoad = new Map<number, Array<{ contractQty: number; executedQty: number; rate: number }>>();
+  for (const b of boqRows) {
+    if (!b.roadId) continue;
+    if (!byRoad.has(b.roadId)) byRoad.set(b.roadId, []);
+    byRoad.get(b.roadId)!.push({
+      contractQty: parseFloat(String(b.contractQuantity || 0)),
+      executedQty: executedByItem.has(b.id)
+        ? executedByItem.get(b.id)!
+        : parseFloat(String(b.executedQuantity || 0)),
+      rate: parseFloat(String(b.rate || 0)),
+    });
+  }
+  let roadsUpdated = 0;
+  for (const [roadId, items] of Array.from(byRoad.entries())) {
+    const pct = roadProgressPercent(items);
+    if (pct === null) continue;
+    await db.update(roads).set({ progress: pct.toFixed(2) }).where(eq(roads.id, roadId));
+    roadsUpdated++;
+  }
+  return {
+    updated,
+    roadsUpdated,
+    openingItems: opening.size,
+    message:
+      `Recalculated ${updated} BOQ items (Approved e-MB + opening balance) ` +
+      `and ${roadsUpdated} road progress values.`,
+  };
 }
 
 export async function getOpeningBalances(projectId: number) {
@@ -1133,6 +1299,9 @@ export async function saveOpeningBalance(data: {
       oldQuantity: String(old.openingQty), newQuantity: String(qty),
       remarks: data.sourceRef || data.remarks || null,
     });
+    // Auto-propagate: BOQ executed/balance + road progress update now,
+    // no Sync button needed.
+    await propagateOpeningToBoq(db, { projectId: data.projectId, boqItemIds: [data.boqItemId] });
     return { id: old.id, updated: true };
   }
   const res = await db.insert(embOpeningBalances).values({
@@ -1148,6 +1317,7 @@ export async function saveOpeningBalance(data: {
     oldQuantity: null, newQuantity: String(qty),
     remarks: data.sourceRef || data.remarks || null,
   });
+  await propagateOpeningToBoq(db, { projectId: data.projectId, boqItemIds: [data.boqItemId] });
   return { id: insertedId, updated: false };
 }
 
@@ -1165,6 +1335,8 @@ export async function deleteOpeningBalance(id: number, actor: EmbActor) {
     remarks: old.sourceRef || null,
   });
   await db.delete(embOpeningBalances).where(eq(embOpeningBalances.id, id));
+  // Executed falls back to Approved-only for this item, road % follows.
+  await propagateOpeningToBoq(db, { projectId: old.projectId, boqItemIds: [old.boqItemId] });
   return { success: true };
 }
 
@@ -1205,6 +1377,7 @@ export async function importOpeningBalances(
   let updated = 0;
   let skippedExisting = 0;
   const writtenAmountParts: number[] = [];
+  const writtenBoqItemIds: number[] = [];
 
   for (const r of preview.rows) {
     if (r.status !== "matched") continue;
@@ -1216,6 +1389,7 @@ export async function importOpeningBalances(
       // Re-verify the BOQ item really belongs to this project + road.
       const boq = boqRows.find((b: any) => b.id === part.boqItemId);
       if (!boq || boq.projectId !== projectId || boq.roadId !== part.roadId) continue;
+      writtenBoqItemIds.push(part.boqItemId);
       const existing = existingRows.find(
         (e: any) => e.roadId === part.roadId && e.boqItemId === part.boqItemId
       );
@@ -1254,12 +1428,20 @@ export async function importOpeningBalances(
     writtenAmountParts.push(r.amount);
   }
 
+  // Auto-propagate the imported opening into BOQ executed/balance and
+  // road progress immediately — dashboard/BOQ/reports need no Sync press.
+  const propagated = await propagateOpeningToBoq(db, {
+    projectId,
+    boqItemIds: writtenBoqItemIds,
+  });
+
   return {
     mode,
     summary: preview.summary,
     created: written,
     updated,
     skippedExisting,
+    propagated,
     writtenAmount: parseFloat(writtenAmountParts.reduce((s, a) => s + a, 0).toFixed(2)),
     unmatched: preview.rows
       .filter((r) => r.status === "unmatched" || r.status === "rejected")
@@ -1271,6 +1453,76 @@ export async function importOpeningBalances(
       .filter((r) => r.warnings.length)
       .map((r) => ({ rowNumber: r.row.rowNumber, sor: r.row.sor, warnings: r.warnings })),
   };
+}
+
+/**
+ * Billed Cumulative (Approved): Admin/GM-entered department-approved
+ * billed gross cumulative for the project. No amount is ever seeded or
+ * invented — null until the user enters it. Shown beside the ERP
+ * cumulative (Approved e-MB + opening) with the difference labelled
+ * deduction/adjustment pending only when ERP is above billed.
+ */
+export async function getBilledCumulative(projectId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  try {
+    const rows = await db.select().from(embBilledCumulative)
+      .where(eq(embBilledCumulative.projectId, projectId)).limit(1);
+    return rows[0] || null;
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    if (/doesn't exist|ER_NO_SUCH_TABLE|1146/.test(msg) || err?.code === "ER_NO_SUCH_TABLE") {
+      console.error("[e-MB billed cumulative] table missing - migration pending:", msg);
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function saveBilledCumulative(data: {
+  projectId: number; label?: string; grossAmount: string;
+  asOnDate?: string; sourceRef?: string;
+}, actor: EmbActor) {
+  const db = await getDb();
+  if (!db) throw new Error("Database not connected");
+  if (actor.role !== "admin") {
+    throw new Error("Only Admin/GM can set the billed cumulative amount.");
+  }
+  const amount = parseFloat(String(data.grossAmount));
+  if (isNaN(amount) || amount < 0) throw new Error("Billed cumulative amount cannot be negative.");
+  const label = (data.label || "").trim() || "Billed Cumulative (Approved)";
+  const values = {
+    projectId: data.projectId,
+    label,
+    grossAmount: amount.toFixed(2),
+    asOnDate: data.asOnDate || null,
+    sourceRef: data.sourceRef || null,
+    enteredBy: actorLabel(actor),
+  };
+  const existing = await db.select().from(embBilledCumulative)
+    .where(eq(embBilledCumulative.projectId, data.projectId)).limit(1);
+  if (existing.length) {
+    const old = existing[0];
+    await db.update(embBilledCumulative)
+      .set({ ...values, updatedAt: new Date() })
+      .where(eq(embBilledCumulative.id, old.id));
+    await logEmbChange({
+      entityType: "billed-cumulative", entityId: old.id, projectId: data.projectId,
+      actor, action: "update",
+      oldQuantity: String(old.grossAmount), newQuantity: amount.toFixed(2),
+      remarks: `${label}${data.sourceRef ? " • " + data.sourceRef : ""}`,
+    });
+    return { id: old.id, updated: true };
+  }
+  const res = await db.insert(embBilledCumulative).values(values);
+  const insertedId = Number((res as any)?.[0]?.insertId ?? (res as any)?.insertId ?? 0);
+  await logEmbChange({
+    entityType: "billed-cumulative", entityId: insertedId || null, projectId: data.projectId,
+    actor, action: "create",
+    oldQuantity: null, newQuantity: amount.toFixed(2),
+    remarks: `${label}${data.sourceRef ? " • " + data.sourceRef : ""}`,
+  });
+  return { id: insertedId, updated: false };
 }
 
 export async function getDeviationOverview(projectId: number) {
@@ -1710,6 +1962,10 @@ export async function computeMaterialVarianceReport(params: {
     )
   );
   const totalMeasured = mbRows.reduce((acc, m) => acc + parseFloat(String(m.calculatedQuantity || 0)), 0);
+  // Paper-MB opening work also consumed material: theoretical
+  // consumption is based on opening + measured quantity.
+  const openingMap = await openingQtyByBoqItem(db, params.projectId);
+  const openingQty = openingMap.get(params.boqItemId) || 0;
 
   // 2. Default standard MoRTH theoretical factors if not passed
   let factor = params.theoreticalFactor || 1.10; // 10% standard bulk factor
@@ -1726,7 +1982,9 @@ export async function computeMaterialVarianceReport(params: {
     }
   }
 
-  const theoreticalQty = parseFloat((totalMeasured * factor).toFixed(3));
+  const theoreticalQty = theoreticalConsumptionQty({
+    measuredQty: totalMeasured, openingQty, factor,
+  });
 
   // 3. Calculate actual consumed from material issues ledger
   const issueRows = await db.select().from(materialIssues).where(
@@ -1761,7 +2019,7 @@ export async function computeMaterialVarianceReport(params: {
     variancePercent: String(variancePct),
     status,
     reason: status === "Excess" ? "Higher field laying thickness or unmetered subgrade absorption" : "Normal MoRTH tolerances",
-    remarks: `Calculated from ${mbRows.length} e-MB records and ${issueRows.length} issue entries.`,
+    remarks: `Calculated from ${mbRows.length} e-MB records${openingQty > 0 ? " + paper-MB opening quantity" : ""} and ${issueRows.length} issue entries.`,
   });
 
   return { varianceNo, theoreticalQty, actualConsumed, varianceQty, variancePct, status };
@@ -1793,6 +2051,9 @@ export async function generateRaBillFromBoq(params: {
 }) {
   const db = await getDb();
   if (!db) throw new Error("Database not connected");
+
+  // Cumulative executed must include the paper-MB opening.
+  await healOpeningPropagation(db, params.projectId);
 
   // Fetch BOQ items for the road (or project)
   const boqRows = await db.select().from(boqItems).where(
@@ -2153,6 +2414,9 @@ export async function getDashboardStats(projectId?: number) {
 
   await runActivityOverdueCheck();
   await runHindrancePendingUpdate();
+  // Opening self-heal before reading road progress, so overall/road-wise
+  // % reflect the imported opening with no Sync button press.
+  await healOpeningPropagation(db, projectId);
 
   const [pCount] = await db.select({ count: sql<number>`count(*)` }).from(projects);
   const allRoads = await db.select().from(roads);

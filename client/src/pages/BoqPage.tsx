@@ -79,15 +79,15 @@ export default function BoqPage() {
 
   function confirmRecalc() {
     const confirmed = window.confirm(
-      "This will recalculate ALL BOQ executed quantities from Approved e-MB entries. " +
-      "This is safe to run multiple times. Continue?"
+      "This will recalculate ALL BOQ executed quantities from Approved e-MB entries + paper-MB opening balance. " +
+      "Opening balance is included, never erased. Safe to run multiple times. Continue?"
     );
     if (confirmed) recalcMutation.mutate();
   }
 
   function confirmSyncAct() {
     const confirmed = window.confirm(
-      "Jo BOQ items 100% complete hain, unke corresponding Activities bhi Complete mark ho jayenge. Continue?"
+      "Activities ka % BOQ chapter progress se sync hoga (opening balance included). Manually-locked activities protected rahenge. Continue?"
     );
     if (confirmed) syncActMutation.mutate();
   }

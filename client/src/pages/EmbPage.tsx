@@ -17,6 +17,7 @@ import {
 import { toast } from "sonner";
 import { useRole } from "../components/AppLayout";
 import EmbPhase2Sections from "../components/EmbPhase2Sections";
+import { measurementValueWithOpening } from "@shared/openingPropagation";
 
 export default function EmbPage() {
   const { role } = useRole();
@@ -74,6 +75,28 @@ export default function EmbPage() {
     staleTime: 0,
   });
 
+  // Paper-MB opening balances: counted in Total Measurement Value so the
+  // card shows cumulative measured value, not e-MB entries alone.
+  const { data: openingRows } = trpc.measurements.openingBalances.useQuery(
+    { projectId: activeProjectId ?? 0 },
+    { enabled: !!activeProjectId }
+  );
+  const openingAmount = useMemo(
+    () =>
+      (openingRows || [])
+        .filter(
+          (r: any) =>
+            (selectedRoadId === "All" || r.opening?.roadId === parseInt(selectedRoadId)) &&
+            (selectedBoqId === "All" || r.opening?.boqItemId === parseInt(selectedBoqId))
+        )
+        .reduce(
+          (s: number, r: any) =>
+            s + parseFloat(String(r.opening?.openingQty || 0)) * parseFloat(String(r.boq?.rate || 0)),
+          0
+        ),
+    [openingRows, selectedRoadId, selectedBoqId]
+  );
+
   const createMbMutation = trpc.measurements.create.useMutation();
   const updateMbMutation = trpc.measurements.update.useMutation();
   const isAdmin = role === "admin";
@@ -101,22 +124,23 @@ export default function EmbPage() {
     return (parseFloat(computedQuantity) * rate).toFixed(2);
   }, [computedQuantity, selectedBoq]);
 
-  // Statistics
+  // Statistics. Total value = e-MB entries + paper-MB opening amount
+  // (opening is a separate delta, so no double count; zero opening =
+  // identical to before).
   const stats = useMemo(() => {
-    if (!measurements?.length) return { totalEntries: 0, approvedQty: 0, totalValue: 0, pendingCount: 0 };
     let val = 0;
     let pending = 0;
-    measurements.forEach(({ mb }) => {
+    (measurements || []).forEach(({ mb }) => {
       val += parseFloat(String(mb.amount || 0));
       if (mb.status === "Draft" || mb.status === "Submitted") pending++;
     });
     return {
-      totalEntries: measurements.length,
-      approvedQty: measurements.filter((m) => m.mb.status === "Approved").length,
-      totalValue: val,
+      totalEntries: measurements?.length || 0,
+      approvedQty: (measurements || []).filter((m) => m.mb.status === "Approved").length,
+      totalValue: measurementValueWithOpening(val, openingAmount),
       pendingCount: pending,
     };
-  }, [measurements]);
+  }, [measurements, openingAmount]);
 
   const handleCreate = async (e: React.FormEvent, submitAfter = true) => {
     e.preventDefault();
@@ -285,7 +309,11 @@ export default function EmbPage() {
           <span className="text-xl sm:text-2xl font-extrabold text-emerald-600 font-mono mt-1 block">
             ₹{(stats.totalValue / 10000000).toFixed(2)} Cr
           </span>
-          <span className="text-[10px] text-emerald-700 mt-0.5 block font-semibold">Tender rate evaluated</span>
+          <span className="text-[10px] text-emerald-700 mt-0.5 block font-semibold">
+            {openingAmount > 0
+              ? `Incl. paper-MB opening ₹${(openingAmount / 10000000).toFixed(2)} Cr`
+              : "Tender rate evaluated"}
+          </span>
         </div>
         <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-sm">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">Approved Records</span>

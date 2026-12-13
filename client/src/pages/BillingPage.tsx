@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { trpc } from "../lib/trpc";
 import { useActiveProject } from "../components/ProjectContext";
 import {
@@ -22,6 +22,8 @@ import { toast } from "sonner";
 import { useRole } from "../components/AppLayout";
 import DateDprDetailModal from "../components/DateDprDetailModal";
 import { downloadRaBillExcel } from "../lib/raBillExcel";
+import { cumulativeExecutedAmount } from "@shared/openingPropagation";
+import BilledCumulativeCard from "../components/BilledCumulativeCard";
 
 const WORKFLOW_STAGES = [
   "Measurement",
@@ -52,17 +54,24 @@ export default function BillingPage() {
 
   // Form states
   const [billId, setBillId] = useState("");
-  const [roadId, setRoadId] = useState<number>(1);
-  const [billType, setBillType] = useState("RA Bill 05");
+  const [roadId, setRoadId] = useState<string>("all");
+  const [billType, setBillType] = useState("");
   const [measurementStatus, setMeasurementStatus] = useState<any>("Completed");
   const [quantityCalculationStatus, setQuantityCalculationStatus] = useState<any>("Completed");
   const [abstractStatus, setAbstractStatus] = useState<any>("Completed");
   const [billPrepared, setBillPrepared] = useState<any>("Yes");
   const [submissionDate, setSubmissionDate] = useState(new Date().toISOString().split("T")[0]);
-  const [verificationStatus, setVerificationStatus] = useState<any>("Submitted");
-  const [passedAmount, setPassedAmount] = useState("15000000.00");
+  const [verificationStatus, setVerificationStatus] = useState<any>("Passed");
+  const [passedAmount, setPassedAmount] = useState("");
+  const [grossAmount, setGrossAmount] = useState("");
+  const [belowAmount, setBelowAmount] = useState("");
+  const [gstAmount, setGstAmount] = useState("");
+  const [retentionAmount, setRetentionAmount] = useState("");
+  const [netPayable, setNetPayable] = useState("");
+  const [periodFrom, setPeriodFrom] = useState("");
+  const [periodTo, setPeriodTo] = useState("");
   const [paymentStatus, setPaymentStatus] = useState<any>("Unpaid");
-  const [remarks, setRemarks] = useState("Joint inspection with Executive Engineer scheduled.");
+  const [remarks, setRemarks] = useState("");
 
   // Auto Generate RA Bill states
   const [autoRoadId, setAutoRoadId] = useState<number>(1);
@@ -79,6 +88,51 @@ export default function BillingPage() {
   });
 
   const { data: roads } = trpc.roads.list.useQuery({ projectId: activeProjectId });
+
+  // Cumulative executed gross = paper-MB opening + Approved e-MB.
+  // This is where the total work billed up to the last paper RA bill
+  // (opening) plus e-MB Approved work shows together.
+  const { data: embEntries } = trpc.measurements.list.useQuery({
+    projectId: activeProjectId,
+    roadId: selectedRoadId !== "All Roads" ? parseInt(selectedRoadId) : undefined,
+  });
+  const { data: openingRows } = trpc.measurements.openingBalances.useQuery(
+    { projectId: activeProjectId ?? 0 },
+    { enabled: !!activeProjectId }
+  );
+  const cumulative = useMemo(() => {
+    const approvedEmbAmount = (embEntries || [])
+      .filter((m: any) => m.mb.status === "Approved")
+      .reduce((s: number, m: any) => s + parseFloat(String(m.mb.amount || 0)), 0);
+    const openingAmount = (openingRows || [])
+      .filter(
+        (r: any) =>
+          selectedRoadId === "All Roads" || r.opening?.roadId === parseInt(selectedRoadId)
+      )
+      .reduce(
+        (s: number, r: any) =>
+          s + parseFloat(String(r.opening?.openingQty || 0)) * parseFloat(String(r.boq?.rate || 0)),
+        0
+      );
+    return cumulativeExecutedAmount({ approvedEmbAmount, openingAmount });
+  }, [embEntries, openingRows, selectedRoadId]);
+
+  // Project-wide ERP cumulative for the billed-cumulative comparison
+  // (billed figure is per project, not per road).
+  const { data: embEntriesAll } = trpc.measurements.list.useQuery({
+    projectId: activeProjectId,
+  });
+  const erpCumulativeProjectWide = useMemo(() => {
+    const approvedEmbAmount = (embEntriesAll || [])
+      .filter((m: any) => m.mb.status === "Approved")
+      .reduce((s: number, m: any) => s + parseFloat(String(m.mb.amount || 0)), 0);
+    const openingAmount = (openingRows || []).reduce(
+      (s: number, r: any) =>
+        s + parseFloat(String(r.opening?.openingQty || 0)) * parseFloat(String(r.boq?.rate || 0)),
+      0
+    );
+    return cumulativeExecutedAmount({ approvedEmbAmount, openingAmount }).cumulativeAmount;
+  }, [embEntriesAll, openingRows]);
 
   // Structures ready to bill (billableQuantity > 0)
   const { data: structuresData } = trpc.structures.list.useQuery({ projectId: activeProjectId });
@@ -229,13 +283,13 @@ export default function BillingPage() {
           </button>
           <button
             onClick={() => {
-              setBillId(`BILL-2026-RA-${String((bills?.length || 0) + 1).padStart(2, "0")}`);
+              setBillId(`RA-${String((bills?.length || 0) + 1).padStart(2, "0")}`);
               setIsAddOpen(true);
             }}
             className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow"
           >
             <Plus className="w-4 h-4" />
-            <span>Manual Bill</span>
+            <span>RA Bill Record</span>
           </button>
         </div>
       </div>
@@ -280,6 +334,49 @@ export default function BillingPage() {
           <span className="text-[10px] text-slate-400 mt-0.5 block">Under scrutiny</span>
         </div>
       </div>
+
+      {/* Cumulative executed gross: opening (paper-MB) + Approved e-MB */}
+      <div className="bg-white p-4 sm:p-5 rounded-xl border-2 border-emerald-200 shadow-sm">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <span className="text-xs font-bold uppercase tracking-wider text-emerald-700 block">
+              Cumulative executed (Opening + Approved e-MB)
+            </span>
+            <span className="text-3xl font-black text-slate-900">
+              ₹{(cumulative.cumulativeAmount / 10000000).toFixed(2)} Cr
+            </span>
+            <span className="text-xs text-slate-500 block mt-1">
+              ₹{cumulative.cumulativeAmount.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+              {selectedRoadId !== "All Roads" ? " (selected road)" : " (all roads)"}
+            </span>
+          </div>
+          <div className="text-xs sm:text-sm text-slate-600 space-y-1">
+            <div>
+              Paper-MB opening:{" "}
+              <strong className="text-slate-900">
+                ₹{(cumulative.openingAmount / 10000000).toFixed(2)} Cr
+              </strong>
+            </div>
+            <div>
+              + Approved e-MB:{" "}
+              <strong className="text-slate-900">
+                ₹{(cumulative.approvedEmbAmount / 10000000).toFixed(2)} Cr
+              </strong>
+            </div>
+            <div className="text-[11px] text-slate-400">
+              ERP executed gross before pending deduction in the next RA bill —
+              not claimed equal to the department Bill Form total.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Billed Cumulative (Approved) vs ERP cumulative, project-wide */}
+      <BilledCumulativeCard
+        projectId={activeProjectId}
+        erpCumulativeAmount={erpCumulativeProjectWide}
+        isAdmin={role === "admin"}
+      />
 
       {/* Filter Toolbar */}
       <div className="flex items-center justify-between bg-white p-3 rounded-xl border border-slate-200">
@@ -373,6 +470,7 @@ export default function BillingPage() {
                 const net = parseFloat(String(b.netPayable || b.passedAmount || 0));
                 const gst = parseFloat(String(b.gstAmount || 0));
                 const ret = parseFloat(String(b.retentionAmount || 0));
+                const below = parseFloat(String((b as any).belowAmount || 0));
 
                 return (
                   <tr key={b.id} className="hover:bg-slate-50/80 transition">
@@ -381,7 +479,7 @@ export default function BillingPage() {
                         {b.billId}
                       </span>
                       <span className="font-sans font-semibold text-slate-800 block text-xs">
-                        {road?.roadId} • {road?.roadName}
+                        {road ? `${road.roadId} • ${road.roadName}` : "All Roads (project cumulative)"}
                       </span>
                     </td>
                     <td className="py-3 px-4 max-w-xs">
@@ -397,6 +495,7 @@ export default function BillingPage() {
                       ₹{gross.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                     </td>
                     <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
+                      {below > 0 && <span className="text-slate-600 block">Below: ₹{below.toLocaleString("en-IN")}</span>}
                       <span className="text-emerald-700 block">+ GST: ₹{gst.toLocaleString("en-IN")}</span>
                       <span className="text-amber-700 block">- Ret: ₹{ret.toLocaleString("en-IN")}</span>
                     </td>
@@ -414,7 +513,7 @@ export default function BillingPage() {
                             ? "bg-amber-100 text-amber-800"
                             : "bg-slate-100 text-slate-700"
                         }`}>
-                          {b.verificationStatus}
+                          {b.verificationStatus === "Passed" ? "Passed (Approved)" : b.verificationStatus}
                         </span>
                         <div className="w-24 bg-slate-100 rounded-full h-1.5 overflow-hidden">
                           <div
@@ -664,7 +763,12 @@ export default function BillingPage() {
       {isAddOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-xl shadow-xl border border-slate-200 max-w-lg w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto">
-            <h3 className="text-base font-bold text-slate-900">Prepare New RA Bill</h3>
+            <h3 className="text-base font-bold text-slate-900">RA Bill Record</h3>
+            <p className="text-[11px] text-slate-500">
+              Past RA bill (e.g. 4th RA) ka record yahan banao — amounts department
+              Bill Form se enter karo. Status <strong>Passed</strong> = Approved.
+              Road me <strong>All Roads</strong> = project cumulative bill.
+            </p>
 
             <div className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-2">
@@ -678,12 +782,13 @@ export default function BillingPage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Target Road</label>
+                  <label className="block font-medium text-slate-700 mb-1">Road</label>
                   <select
                     value={roadId}
-                    onChange={(e) => setRoadId(parseInt(e.target.value))}
+                    onChange={(e) => setRoadId(e.target.value)}
                     className="w-full p-2 border rounded"
                   >
+                    <option value="all">All Roads (project cumulative)</option>
                     {roads?.map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.roadId} - {r.roadName}
@@ -699,22 +804,69 @@ export default function BillingPage() {
                   type="text"
                   value={billType}
                   onChange={(e) => setBillType(e.target.value)}
-                  placeholder="e.g. RA Bill 03 (Subgrade & Culverts)"
+                  placeholder="e.g. 4th RA Bill (cumulative)"
                   className="w-full p-2 border rounded"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Passed Amount (₹)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={passedAmount}
-                    onChange={(e) => setPassedAmount(e.target.value)}
-                    className="w-full p-2 border rounded font-mono"
-                  />
+                  <label className="block font-medium text-slate-700 mb-1">Status</label>
+                  <select
+                    value={verificationStatus}
+                    onChange={(e) => setVerificationStatus(e.target.value)}
+                    className="w-full p-2 border rounded font-bold"
+                  >
+                    {WORKFLOW_STAGES.map((stage) => (
+                      <option key={stage} value={stage}>
+                        {stage === "Passed" ? "Passed (Approved)" : stage}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Payment Status</label>
+                  <select
+                    value={paymentStatus}
+                    onChange={(e) => setPaymentStatus(e.target.value)}
+                    className="w-full p-2 border rounded"
+                  >
+                    <option value="Unpaid">Unpaid</option>
+                    <option value="Partial">Partial</option>
+                    <option value="Received">Received</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Period From</label>
+                  <input type="date" value={periodFrom} onChange={(e) => setPeriodFrom(e.target.value)} className="w-full p-2 border rounded font-mono" />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Period To</label>
+                  <input type="date" value={periodTo} onChange={(e) => setPeriodTo(e.target.value)} className="w-full p-2 border rounded font-mono" />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  ["Gross Amount (₹)", grossAmount, setGrossAmount],
+                  ["Below Amount (₹)", belowAmount, setBelowAmount],
+                  ["GST Amount (₹)", gstAmount, setGstAmount],
+                  ["Retention / Deduction (₹)", retentionAmount, setRetentionAmount],
+                  ["Net Payable (₹)", netPayable, setNetPayable],
+                  ["Passed Amount (₹)", passedAmount, setPassedAmount],
+                ].map(([label, value, setter]: any) => (
+                  <div key={label}>
+                    <label className="block font-medium text-slate-700 mb-1">{label}</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={value}
+                      onChange={(e) => setter(e.target.value)}
+                      className="w-full p-2 border rounded font-mono"
+                    />
+                  </div>
+                ))}
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">Submission Date</label>
                   <input
@@ -750,7 +902,7 @@ export default function BillingPage() {
                     createBill.mutate({
                       billId,
                       projectId: activeProjectId as number,
-                      roadId,
+                      roadId: roadId === "all" ? null : parseInt(roadId),
                       billType,
                       measurementStatus,
                       quantityCalculationStatus,
@@ -758,8 +910,15 @@ export default function BillingPage() {
                       billPrepared,
                       submissionDate,
                       verificationStatus,
-                      passedAmount,
+                      passedAmount: passedAmount || netPayable || "0",
                       paymentStatus,
+                      periodFrom: periodFrom || undefined,
+                      periodTo: periodTo || undefined,
+                      grossAmount: grossAmount || "0",
+                      belowAmount: belowAmount || "0",
+                      gstAmount: gstAmount || "0",
+                      retentionAmount: retentionAmount || "0",
+                      netPayable: netPayable || passedAmount || "0",
                       remarks,
                     });
                   }}

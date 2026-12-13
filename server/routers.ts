@@ -12,7 +12,7 @@ import { importHrEmployees, importWorkbook, WorkbookRows } from "./imports";
 import { clearDemoProjectData } from "./clearDemo";
 import { storagePut } from "./storage";
 import { eq, like } from "drizzle-orm";
-import { measurementEntries, boqItems, activities, roads } from "../drizzle/schema";
+import { boqItems, activities } from "../drizzle/schema";
 
 export const appRouter = router({
   system: systemRouter,
@@ -140,61 +140,11 @@ export const appRouter = router({
         const { id, ...data } = input;
         return db.updateBoqItem(id, data);
       }),
-    // Recalculate BOQ executed quantities from Approved e-MB entries
-    // This is idempotent and fixes any discrepancies from import issues
+    // Recalculate BOQ executed quantities = Approved e-MB + paper-MB
+    // opening balance (opening-only items included, opening never
+    // overwritten by the Approved sum alone). Idempotent.
     recalcBoqFromEmb: adminProcedure
-      .mutation(async () => {
-        const database = await db.getDb();
-        if (!database) throw new Error("Database not connected");
-        const { sql, sum } = await import("drizzle-orm");
-        // Sum Approved e-MB quantities per BOQ item using Drizzle
-        const sums = await database
-          .select({
-            boqItemId: measurementEntries.boqItemId,
-            totalQty: sum(measurementEntries.calculatedQuantity),
-          })
-          .from(measurementEntries)
-          .where(sql`${measurementEntries.status} = 'Approved' AND ${measurementEntries.boqItemId} IS NOT NULL`)
-          .groupBy(measurementEntries.boqItemId);
-        let updated = 0;
-        for (const r of sums) {
-          if (!r.boqItemId) continue;
-          const boqRows = await database.select().from(boqItems).where(eq(boqItems.id, r.boqItemId)).limit(1);
-          if (boqRows.length > 0) {
-            const boq = boqRows[0];
-            const execQty = parseFloat(String(r.totalQty || "0"));
-            const contractQty = parseFloat(String(boq.contractQuantity || "0"));
-            const newBal = Math.max(0, contractQty - execQty).toFixed(3);
-            await database.update(boqItems).set({
-              executedQuantity: execQty.toFixed(3),
-              balanceQuantity: newBal,
-            }).where(eq(boqItems.id, r.boqItemId));
-            updated++;
-          }
-        }
-        // Also update road progress (value-weighted BOQ %)
-        const allBoq = await database.select().from(boqItems);
-        const roadVals = new Map<number, { contract: number; exec: number }>();
-        for (const b of allBoq) {
-          const cq = parseFloat(String(b.contractQuantity || "0"));
-          const eqty = parseFloat(String(b.executedQuantity || "0"));
-          const rate = parseFloat(String(b.rate || "0"));
-          if (cq <= 0 || rate <= 0 || !b.roadId) continue;
-          const rid = b.roadId as number;
-          if (!roadVals.has(rid)) roadVals.set(rid, { contract: 0, exec: 0 });
-          const rv = roadVals.get(rid)!;
-          rv.contract += cq * rate;
-          rv.exec += Math.min(eqty, cq) * rate;
-        }
-        let roadsUpdated = 0;
-        for (const [rid, rv] of Array.from(roadVals.entries())) {
-          if (rv.contract <= 0) continue;
-          const pct = Math.min(100, (rv.exec / rv.contract) * 100).toFixed(2);
-          await database.update(roads).set({ progress: pct }).where(eq(roads.id, rid));
-          roadsUpdated++;
-        }
-        return { updated, roadsUpdated, message: `Recalculated ${updated} BOQ items and ${roadsUpdated} road progress values.` };
-      }),
+      .mutation(async () => db.recalcBoqExecutedFromEmb()),
     // Sync Activities from BOQ: mark activities Complete where BOQ items are 100% executed
     // Maps BOQ chapter -> activity phase, per road
     syncActivitiesFromBoq: adminProcedure
@@ -202,6 +152,8 @@ export const appRouter = router({
         const database = await db.getDb();
         if (!database) throw new Error("Database not connected");
         const { sql } = await import("drizzle-orm");
+        // Chapter % must include paper-MB opening in BOQ executed.
+        await db.healOpeningPropagationForProject();
 
         // Chapter -> Phase mapping
         // Note: Chapter 4 is split per-item below — GSB items -> "GSB" phase,
@@ -899,6 +851,20 @@ export const appRouter = router({
       }))
       .mutation(async ({ input, ctx }) =>
         db.importOpeningBalances(input.projectId, input.rows, input.mode, ctx.user)),
+    // Billed Cumulative (Approved): Admin/GM-entered department figure,
+    // shown beside ERP cumulative. No amount seeded.
+    billedCumulative: roleProcedure(COMMERCIAL_ROLES)
+      .input(z.object({ projectId: z.number() }))
+      .query(async ({ input }) => db.getBilledCumulative(input.projectId)),
+    saveBilledCumulative: roleProcedure(["admin"])
+      .input(z.object({
+        projectId: z.number(),
+        label: z.string().max(255).optional(),
+        grossAmount: z.string(),
+        asOnDate: z.string().max(20).optional(),
+        sourceRef: z.string().max(255).optional(),
+      }))
+      .mutation(async ({ input, ctx }) => db.saveBilledCumulative(input, ctx.user)),
     deviationOverview: roleProcedure(COMMERCIAL_ROLES)
       .input(z.object({ projectId: z.number() }))
       .query(async ({ input }) => db.getDeviationOverview(input.projectId)),
@@ -992,7 +958,8 @@ export const appRouter = router({
       .input(z.object({
         billId: z.string(),
         projectId: z.number(),
-        roadId: z.number(),
+        // Null/omitted = project-wide cumulative bill (all roads)
+        roadId: z.number().nullable().optional(),
         billType: z.string(),
         periodFrom: z.string(),
         periodTo: z.string(),
@@ -1027,10 +994,18 @@ export const appRouter = router({
         passedAmount: z.string().default("0.00"),
         paymentStatus: z.enum(["Unpaid", "Partial", "Received"]).default("Unpaid"),
         paymentDate: z.string().optional(),
+        periodFrom: z.string().optional(),
+        periodTo: z.string().optional(),
+        // Amounts as entered from the department Bill Form (Admin-editable)
+        grossAmount: z.string().default("0.00"),
+        belowAmount: z.string().default("0.00"),
+        gstAmount: z.string().default("0.00"),
+        retentionAmount: z.string().default("0.00"),
+        netPayable: z.string().default("0.00"),
         remarks: z.string().optional(),
       }))
       .mutation(async ({ input }) => {
-        return db.createBill(input);
+        return db.createBill({ ...input, roadId: input.roadId ?? null });
       }),
     update: roleProcedure(COMMERCIAL_ROLES)
       .input(z.object({
@@ -1053,6 +1028,13 @@ export const appRouter = router({
         passedAmount: z.string().optional(),
         paymentStatus: z.enum(["Unpaid", "Partial", "Received"]).optional(),
         paymentDate: z.string().optional(),
+        periodFrom: z.string().optional(),
+        periodTo: z.string().optional(),
+        grossAmount: z.string().optional(),
+        belowAmount: z.string().optional(),
+        gstAmount: z.string().optional(),
+        retentionAmount: z.string().optional(),
+        netPayable: z.string().optional(),
         remarks: z.string().optional(),
       }))
       .mutation(async ({ input }) => {
