@@ -133,10 +133,10 @@ function AppLayoutInner({ children }: { children: React.ReactNode }) {
 
   return (
     <RoleContext.Provider value={{ role, setRole: () => {}, roleLabel: activeRoleObj.label }}>
-      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
-        <MobileInstallBanner />
+      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans print:block print:min-h-0 print:bg-white">
+        <div className="print:hidden"><MobileInstallBanner /></div>
         {/* Top Announcement & Project Bar */}
-        <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-40 shadow-sm">
+        <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-40 shadow-sm print:hidden">
           <div className="max-w-7xl mx-auto px-3 sm:px-6 flex items-center justify-between h-16">
             <div className="flex items-center gap-3">
               <button
@@ -295,9 +295,9 @@ function AppLayoutInner({ children }: { children: React.ReactNode }) {
         </header>
 
         {/* Main Body with Sidebar + Content */}
-        <div className="flex-1 flex max-w-7xl w-full mx-auto">
+        <div className="flex-1 flex max-w-7xl w-full mx-auto print:block print:max-w-none">
           {/* Desktop Sidebar */}
-          <aside className="w-64 bg-white border-r border-slate-200 hidden md:flex flex-col justify-between shrink-0 p-3">
+          <aside className="w-64 bg-white border-r border-slate-200 hidden md:flex flex-col justify-between shrink-0 p-3 print:hidden">
             <div className="space-y-1">
               <div className="px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 Core Control Modules
@@ -369,7 +369,7 @@ function AppLayoutInner({ children }: { children: React.ReactNode }) {
 
           {/* Mobile Navigation Drawer */}
           {mobileMenuOpen && (
-            <div className="fixed inset-0 z-50 bg-slate-900/60 md:hidden flex" onClick={() => setMobileMenuOpen(false)}>
+            <div className="fixed inset-0 z-50 bg-slate-900/60 md:hidden flex print:hidden" onClick={() => setMobileMenuOpen(false)}>
               <div className="w-72 bg-white h-full p-4 flex flex-col justify-between" onClick={(e) => e.stopPropagation()}>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between pb-3 border-b">
@@ -414,7 +414,7 @@ function AppLayoutInner({ children }: { children: React.ReactNode }) {
           )}
 
           {/* Main Page Area */}
-          <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 overflow-y-auto">
+          <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 overflow-y-auto print:p-0 print:overflow-visible">
             {children}
           </main>
         </div>

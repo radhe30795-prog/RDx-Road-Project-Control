@@ -22,6 +22,29 @@ function Cells({ value, digits = 0 }: { value: TCB; digits?: number }) {
   );
 }
 
+const PRINT_CSS = `
+@media print {
+  @page { size: A4 landscape; margin: 8mm; }
+  html, body { background: #fff !important; }
+  .rwr-root { padding: 0 !important; max-width: none !important; }
+  .rwr-title { font-size: 16px !important; }
+  .rwr-subtitle { font-size: 8.5px !important; line-height: 1.35 !important; max-width: none !important; margin-top: 2px !important; }
+  .rwr-head { margin-bottom: 6px !important; }
+  .rwr-wrap { overflow: visible !important; border: none !important; border-radius: 0 !important; box-shadow: none !important; }
+  .rwr-table { min-width: 0 !important; width: 100% !important; table-layout: fixed; font-size: 8.5px !important; }
+  .rwr-table col:first-child { width: 16%; }
+  .rwr-table col:not(:first-child) { width: 5.6%; }
+  .rwr-table th, .rwr-table td { padding: 2px 3px !important; overflow-wrap: break-word; }
+  .rwr-table thead { display: table-header-group; }
+  .rwr-table tr { break-inside: avoid; }
+  .rwr-table thead tr, .rwr-table tbody tr:last-child { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .rwr-road-name { padding-left: 0 !important; font-size: 7.5px !important; }
+  .rwr-detail { display: grid !important; grid-template-columns: 1fr 1fr !important; gap: 10px !important; }
+  .rwr-detail table { font-size: 7.5px !important; }
+  .rwr-footnote { font-size: 8px !important; margin-top: 4px !important; }
+}
+`;
+
 export default function RoadWorkReportPage() {
   const { data, isLoading } = trpc.reports.roadWork.useQuery();
   const [openRoad, setOpenRoad] = useState<number | null>(null);
@@ -74,11 +97,13 @@ export default function RoadWorkReportPage() {
   };
 
   return (
-    <div className="mx-auto max-w-[1400px] p-4 sm:p-6">
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+    <div className="rwr-root mx-auto max-w-[1400px] p-4 sm:p-6">
+      <style>{PRINT_CSS}</style>
+      <div className="rwr-head mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-black text-slate-900">Road-wise Work Report</h1>
-          <p className="mt-1 max-w-3xl text-sm text-slate-600">
+          <h1 className="rwr-title text-2xl font-black text-slate-900">Road-wise Work Report</h1>
+          <p className="hidden text-[10px] font-semibold text-slate-600 print:block">RDx Road Project Control · Generated {new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}</p>
+          <p className="rwr-subtitle mt-1 max-w-3xl text-sm text-slate-600">
             Pavement, culverts, drain, retaining wall and toe wall — total, completed and balance
             for every road. Pavement is in kilometres: total is the road length and completed
             length is the billed top-layer (bituminous / CC) progress applied to that length, so
@@ -105,8 +130,9 @@ export default function RoadWorkReportPage() {
           <Loader2 className="h-5 w-5 animate-spin" /> Loading report…
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table className="w-full min-w-[1180px] border-collapse text-sm">
+        <div className="rwr-wrap overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table className="rwr-table w-full min-w-[1180px] border-collapse text-sm">
+            <colgroup>{Array.from({ length: 16 }).map((_, i) => <col key={i} />)}</colgroup>
             <thead>
               <tr className="bg-slate-900 text-white">
                 <th rowSpan={2} className="px-3 py-2 text-left align-bottom">Road</th>
@@ -140,7 +166,7 @@ export default function RoadWorkReportPage() {
                           : <ChevronRight className="h-4 w-4 print:hidden" />}
                         {r.roadCode}
                       </span>
-                      <span className="block pl-5 text-xs text-slate-500">
+                      <span className="rwr-road-name block pl-5 text-xs text-slate-500">
                         {r.roadName} · {fmt(r.roadLengthKm, 2)} km
                       </span>
                     </td>
@@ -153,7 +179,7 @@ export default function RoadWorkReportPage() {
                   {openRoad === r.roadId && (
                     <tr className="border-t border-amber-100 bg-amber-50/50">
                       <td colSpan={16} className="px-4 py-3">
-                        <div className="grid gap-4 lg:grid-cols-2">
+                        <div className="rwr-detail grid gap-4 lg:grid-cols-2">
                           <div>
                             <h3 className="mb-1 text-sm font-black text-slate-800">Pavement — layer-wise</h3>
                             <table className="w-full border-collapse text-xs">
@@ -234,7 +260,7 @@ export default function RoadWorkReportPage() {
         </div>
       )}
 
-      <p className="mt-3 text-xs text-slate-500">
+      <p className="rwr-footnote mt-3 text-xs text-slate-500">
         * Balance is negative: completed quantity exceeds the BOQ / register total — excess work or
         quantity to be verified.
         {data && data.placeholderQuantityRows > 0
