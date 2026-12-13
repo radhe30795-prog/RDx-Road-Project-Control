@@ -888,7 +888,8 @@ export const appRouter = router({
         mode: z.enum(["replace", "skip"]).default("replace"),
         rows: z.array(z.object({
           rowNumber: z.number(),
-          roadCode: z.string().min(1).max(80),
+          roadCode: z.string().max(80),
+          roadName: z.string().max(255).optional(),
           sor: z.string().min(1).max(60),
           rate: z.number(),
           openingQty: z.number(),

@@ -28,6 +28,10 @@ import { sorFromItemCode } from "./embPhase2";
 export interface OpeningImportRow {
   rowNumber: number; // 1-based data row in sheet (header excluded)
   roadCode: string;
+  /** Optional road name - wins over RoadCode when present. Needed when
+   *  two ERP roads share a base code (e.g. L021 Purkela / L021B Rajkheta,
+   *  T01 Kot / T01B Udumkela) and the file uses the base code for both. */
+  roadName?: string;
   sor: string;
   rate: number;
   openingQty: number;
@@ -106,6 +110,7 @@ export interface OpeningImportPreview {
 
 const HEADER_ALIASES: Record<string, string[]> = {
   roadCode: ["roadcode", "road", "roadid", "roadno", "roadnumber"],
+  roadName: ["roadname", "nameofroad", "roadfullname"],
   sor: ["sor", "itemno", "soritemno", "soritem", "itemcode", "item"],
   rate: ["rate", "rateinr", "raters", "unitrate"],
   openingQty: ["openingqty", "openingquantity", "qty", "quantity", "openingbalanceqty", "openingbalance"],
@@ -171,18 +176,20 @@ export function parseOpeningImportRows(
     const rowNumber = idx + 1;
     const f = fieldOf(raw);
     const roadCode = String(f.roadCode ?? "").trim();
+    const roadName = String(f.roadName ?? "").trim() || undefined;
     const sorRaw = String(f.sor ?? "").trim();
-    if (!roadCode && !sorRaw) return; // blank row
+    if (!roadCode && !roadName && !sorRaw) return; // blank row
     if (/^example/i.test(roadCode) || /^example/i.test(sorRaw)) return;
     const rate = parseNumber(f.rate);
     const openingQty = parseNumber(f.openingQty);
-    if (!roadCode) { errors.push({ rowNumber, message: "RoadCode is missing" }); return; }
+    if (!roadCode && !roadName) { errors.push({ rowNumber, message: "RoadCode/RoadName is missing" }); return; }
     if (!sorRaw) { errors.push({ rowNumber, message: "SOR is missing" }); return; }
     if (isNaN(rate)) { errors.push({ rowNumber, message: `Rate is not a number for SOR ${sorRaw}` }); return; }
     if (isNaN(openingQty)) { errors.push({ rowNumber, message: `OpeningQty is not a number for SOR ${sorRaw}` }); return; }
     rows.push({
       rowNumber,
       roadCode,
+      roadName,
       // Tolerate a full itemCode (ROAD-SOR) in the SOR column.
       sor: sorFromItemCode(sorRaw),
       rate,
@@ -249,7 +256,7 @@ export function matchOpeningImport(params: {
   const merged = new Map<string, { row: OpeningImportRow; mergedCount: number }>();
   let duplicatesInFileMerged = 0;
   for (const row of validRows) {
-    const key = `${row.roadCode.toUpperCase()}|${normalizeSor(row.sor)}|${row.rate.toFixed(2)}`;
+    const key = `${row.roadCode.toUpperCase()}|${(row.roadName || "").toUpperCase()}|${normalizeSor(row.sor)}|${row.rate.toFixed(2)}`;
     const prev = merged.get(key);
     if (prev) {
       prev.row = { ...prev.row, openingQty: round3(prev.row.openingQty + row.openingQty) };
@@ -275,38 +282,101 @@ export function matchOpeningImport(params: {
       existingOpeningQty: 0, amount: round3(row.openingQty * row.rate),
     };
 
-    const roadKey = row.roadCode.trim().toUpperCase();
-    const road =
-      roads.find((r) => r.roadId.trim().toUpperCase() === roadKey) ||
-      roads.find((r) => r.roadName.trim().toUpperCase() === roadKey);
-    if (!road) {
-      previewRows.push({ ...base, reason: `Road "${row.roadCode}" not found in this project` });
-      continue;
+    // ---- Road resolution ----
+    // RoadName (when given) wins: exact normalized name, else unique
+    // contains-match. Without it, candidate roads are the exact code
+    // plus base-code variants (L021 -> L021 + L021B, T01 -> T01 + T01B)
+    // because bill files use the base code for both roads while ERP
+    // stores the second road with a B suffix.
+    const normName = (v: string) =>
+      v.toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+    let candidateRoads: ImportRoad[] = [];
+    if (row.roadName) {
+      const want = normName(row.roadName);
+      const exact = roads.filter((r) => normName(r.roadName) === want);
+      const contains = roads.filter((r) => {
+        const have = normName(r.roadName);
+        // ERP names carry a code prefix (L021-Purkela To ...): also
+        // compare with the first token (the code) stripped.
+        const stripped = have.split(" ").slice(1).join(" ");
+        return have.includes(want) || want.includes(have) ||
+          (stripped && (stripped.includes(want) || want.includes(stripped)));
+      });
+      candidateRoads = exact.length ? exact : contains;
+      if (!candidateRoads.length) {
+        previewRows.push({ ...base, reason: `Road name "${row.roadName}" not found in this project` });
+        continue;
+      }
+      if (candidateRoads.length > 1) {
+        previewRows.push({
+          ...base,
+          reason: `Road name "${row.roadName}" matches ${candidateRoads.length} roads (${candidateRoads.map((r) => r.roadId).join(", ")}) - use the full road name`,
+        });
+        continue;
+      }
+    } else {
+      const roadKey = row.roadCode.trim().toUpperCase();
+      candidateRoads = roads.filter((r) => {
+        const code = r.roadId.trim().toUpperCase();
+        return code === roadKey || code === `${roadKey}B`;
+      });
+      if (!candidateRoads.length) {
+        const byName = roads.filter((r) => normName(r.roadName) === normName(row.roadCode));
+        candidateRoads = byName;
+      }
+      if (!candidateRoads.length) {
+        previewRows.push({ ...base, reason: `Road "${row.roadCode}" not found in this project` });
+        continue;
+      }
     }
 
-    // Tolerate full itemCode (ROADCODE-SOR) in the SOR column.
-    const sorText = row.sor.trim().toUpperCase().startsWith(`${road.roadId.trim().toUpperCase()}-`)
-      ? sorFromItemCode(row.sor)
-      : row.sor;
-    const sorKey = normalizeSor(sorText);
-    const candidates = boqItems.filter(
-      (b) =>
-        b.roadId === road.id &&
-        normalizeSor(sorFromItemCode(b.itemCode)) === sorKey &&
-        Math.abs(parseFloat(String(b.rate || 0)) - row.rate) <= 0.01
-    );
-    if (!candidates.length) {
-      // Helpful reason: SOR present on road but rate differs?
+    // BOQ candidates per candidate road (SOR + Rate together).
+    const sorKeyOf = (road: ImportRoad) => {
+      const sorText = row.sor.trim().toUpperCase().startsWith(`${road.roadId.trim().toUpperCase()}-`)
+        ? sorFromItemCode(row.sor)
+        : row.sor;
+      return normalizeSor(sorText);
+    };
+    const perRoad = candidateRoads.map((road) => ({
+      road,
+      candidates: boqItems.filter(
+        (b) =>
+          b.roadId === road.id &&
+          normalizeSor(sorFromItemCode(b.itemCode)) === sorKeyOf(road) &&
+          Math.abs(parseFloat(String(b.rate || 0)) - row.rate) <= 0.01
+      ),
+    }));
+    const roadsWithItem = perRoad.filter((p) => p.candidates.length > 0);
+    if (!roadsWithItem.length) {
+      const first = perRoad[0];
       const sorOnly = boqItems.filter(
-        (b) => b.roadId === road.id && normalizeSor(sorFromItemCode(b.itemCode)) === sorKey
+        (b) => b.roadId === first.road.id &&
+          normalizeSor(sorFromItemCode(b.itemCode)) === sorKeyOf(first.road)
       );
       previewRows.push({
-        ...base, roadId: road.id, roadCodeMatched: road.roadId,
+        ...base, roadId: first.road.id, roadCodeMatched: first.road.roadId,
         reason: sorOnly.length
-          ? `SOR ${row.sor} exists on ${road.roadId} but rate ₹${row.rate} does not match BOQ rate ₹${sorOnly.map((b) => b.rate).join(" / ₹")}`
-          : `SOR ${row.sor} @ ₹${row.rate} not found in BOQ of road ${road.roadId}`,
+          ? `SOR ${row.sor} exists on ${first.road.roadId} but rate \u20B9${row.rate} does not match BOQ rate \u20B9${sorOnly.map((b) => b.rate).join(" / \u20B9")}`
+          : `SOR ${row.sor} @ \u20B9${row.rate} not found in BOQ of road ${candidateRoads.map((r) => r.roadId).join(" / ")}`,
       });
       continue;
+    }
+    // Prefer the exact-code road; warn when the item also exists on the
+    // variant road so a wrong-road row is visible, never silent.
+    const exactCode = row.roadCode.trim().toUpperCase();
+    const chosen =
+      roadsWithItem.find((p) => p.road.roadId.trim().toUpperCase() === exactCode) ||
+      roadsWithItem[0];
+    const road = chosen.road;
+    const candidates = chosen.candidates;
+    if (!row.roadName && roadsWithItem.length > 1) {
+      warnings.push(
+        `SOR ${row.sor} @ \u20B9${row.rate} also exists on ${roadsWithItem.filter((p) => p.road.id !== road.id).map((p) => p.road.roadId).join(", ")} - matched to ${road.roadId} by road code. Add a RoadName column if this row belongs to the other road.`
+      );
+    } else if (!row.roadName && road.roadId.trim().toUpperCase() !== exactCode) {
+      warnings.push(
+        `Road code ${row.roadCode} item found on variant road ${road.roadId} (${road.roadName}) - matched there.`
+      );
     }
 
     // Split across duplicate BOQ rows proportional to agreement qty.

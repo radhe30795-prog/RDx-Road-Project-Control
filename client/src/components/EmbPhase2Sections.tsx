@@ -75,11 +75,11 @@ export default function EmbPhase2Sections(props: {
 
   const downloadOpeningTemplate = () => {
     const rows = [
-      ["RoadCode", "SOR", "Rate", "OpeningQty", "AsOn", "SourceRef"],
-      ["EXAMPLE-L000", "1.1", 100, 10, "2026-01-01", "EXAMPLE row - delete before import"],
+      ["RoadCode", "RoadName", "SOR", "Rate", "OpeningQty", "AsOn", "SourceRef"],
+      ["EXAMPLE-L000", "EXAMPLE road name", "1.1", 100, 10, "2026-01-01", "EXAMPLE row - delete before import"],
     ];
     const ws = XLSX.utils.aoa_to_sheet(rows);
-    ws["!cols"] = [{ wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 40 }];
+    ws["!cols"] = [{ wch: 14 }, { wch: 28 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 40 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Import_Ready");
     XLSX.writeFile(wb, "Opening_Balance_Import_Template.xlsx");
@@ -346,7 +346,7 @@ export default function EmbPhase2Sections(props: {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold text-slate-800">Import Opening Balance (Excel)</span>
                 <span className="text-[10px] text-slate-500">
-                  Sheet <strong>Import_Ready</strong>: RoadCode, SOR, Rate, OpeningQty, AsOn, SourceRef.
+                  Sheet <strong>Import_Ready</strong>: RoadCode, RoadName (optional, use for L021/L021B type duplicate codes), SOR, Rate, OpeningQty, AsOn, SourceRef.
                   Matching by Road + SOR + Rate. Preview first — nothing is written until you confirm.
                 </span>
                 <span className="ml-auto flex gap-2">

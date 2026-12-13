@@ -71,6 +71,26 @@ function parseDatabaseUrl(url: string) {
   };
 }
 
+
+/**
+ * Split a migration file into executable statements.
+ * Full-line SQL comments are stripped BEFORE splitting on semicolons:
+ * a semicolon inside a comment (migration 0033, 2026-12-13) otherwise
+ * cuts the comment in half and glues its tail onto the next statement,
+ * producing a syntax error that silently kills the whole migration.
+ */
+export function splitMigrationStatements(content: string): string[] {
+  const withoutComments = content
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("--"))
+    .join("\n");
+  return withoutComments
+    .split("--> statement-breakpoint")
+    .flatMap((chunk) => chunk.split(";"))
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
 function readMigrationFiles(migrationsFolder: string): MigrationFile[] {
   const journalPath = path.join(migrationsFolder, "meta", "_journal.json");
   if (!fs.existsSync(journalPath)) {
@@ -85,20 +105,7 @@ function readMigrationFiles(migrationsFolder: string): MigrationFile[] {
       throw new Error(`[migrate] No file ${entry.tag}.sql found in ${migrationsFolder}`);
     }
     const content = fs.readFileSync(filePath, "utf8");
-    // Same split rule as drizzle-orm's readMigrationFiles, plus a fallback:
-    // chunks without a breakpoint marker are split on semicolons so that
-    // hand-written multi-statement files work even without the marker.
-    // (The connection also uses multipleStatements:true as a second safety net.)
-    const cleaned = content
-      .split("--> statement-breakpoint")
-      .flatMap((chunk) => chunk.split(";"))
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0)
-      // drop chunks that are only SQL comments
-      .filter((s) => s.split("\n").some((line) => {
-        const t = line.trim();
-        return t.length > 0 && !t.startsWith("--");
-      }));
+    const cleaned = splitMigrationStatements(content);
     return {
       tag: entry.tag,
       when: entry.when,
@@ -225,7 +232,11 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error("[migrate] FATAL:", err);
-  process.exit(1);
-});
+const isDirectRun =
+  process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error("[migrate] FATAL:", err);
+    process.exit(1);
+  });
+}

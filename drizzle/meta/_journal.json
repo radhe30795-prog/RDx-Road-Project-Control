@@ -239,6 +239,13 @@
       "when": 1797142000000,
       "tag": "0033_emb_phase2_opening_deviation_ommas",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "5",
+      "when": 1797146000000,
+      "tag": "0034_emb_tables_repair",
+      "breakpoints": true
     }
   ]
 }

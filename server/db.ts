@@ -1077,13 +1077,26 @@ async function sanctionedQtyByBoqItem(db: any, projectId: number): Promise<Map<n
 export async function getOpeningBalances(projectId: number) {
   const db = await getDb();
   if (!db) return [];
-  const rows = await db.select({
+  let rows: any[];
+  try {
+    rows = await db.select({
     opening: embOpeningBalances, road: roads, boq: boqItems,
   }).from(embOpeningBalances)
     .leftJoin(roads, eq(embOpeningBalances.roadId, roads.id))
     .leftJoin(boqItems, eq(embOpeningBalances.boqItemId, boqItems.id))
     .where(eq(embOpeningBalances.projectId, projectId))
     .orderBy(embOpeningBalances.roadId, embOpeningBalances.id);
+  } catch (err: any) {
+    // Belt-and-braces (2026-12-13): if the repair migration has not run
+    // yet, show an empty list instead of a raw SQL toast in the UI.
+    // The real error stays loud in the server log.
+    const msg = String(err?.message ?? err);
+    if (/doesn't exist|ER_NO_SUCH_TABLE|1146/.test(msg) || err?.code === "ER_NO_SUCH_TABLE") {
+      console.error("[e-MB opening] emb_opening_balances missing - repair migration pending:", msg);
+      return [];
+    }
+    throw err;
+  }
   const approved = await approvedQtyByBoqItem(db, projectId);
   return rows.map((r: any) => ({
     ...r,

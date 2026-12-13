@@ -107,3 +107,46 @@ describe("matchOpeningImport", () => {
     expect(normalizeSor("2.6-A")).toBe(normalizeSor("2.6.A"));
   });
 });
+
+describe("duplicate base road codes (L021 / L021B pattern)", () => {
+  const dupRoads: ImportRoad[] = [
+    { id: 1, roadId: "L021", roadName: "L021-Purkela To Kadampara", projectId: 1 },
+    { id: 2, roadId: "L021B", roadName: "L021-PMGSY Road To Rajkheta", projectId: 1 },
+  ];
+  const dupBoq: ImportBoqItem[] = [
+    { id: 21, itemCode: "L021-2.3", projectId: 1, roadId: 1, rate: "7.00", contractQuantity: "1000" },
+    { id: 22, itemCode: "L021B-2.3", projectId: 1, roadId: 2, rate: "7.00", contractQuantity: "900" },
+    { id: 23, itemCode: "L021B-9.9", projectId: 1, roadId: 2, rate: "123.00", contractQuantity: "50" },
+  ];
+  it("item only on variant road matches there with warning", () => {
+    const p = matchOpeningImport({
+      rows: [{ rowNumber: 1, roadCode: "L021", sor: "9.9", rate: 123, openingQty: 5 }],
+      roads: dupRoads, boqItems: dupBoq, existingOpening: [],
+    });
+    expect(p.summary.matched).toBe(1);
+    expect(p.rows[0].roadCodeMatched).toBe("L021B");
+    expect(p.rows[0].warnings.join(" ")).toContain("variant road");
+  });
+  it("item on both roads matches exact code and warns to add RoadName", () => {
+    const p = matchOpeningImport({
+      rows: [{ rowNumber: 1, roadCode: "L021", sor: "2.3", rate: 7, openingQty: 5 }],
+      roads: dupRoads, boqItems: dupBoq, existingOpening: [],
+    });
+    expect(p.rows[0].roadCodeMatched).toBe("L021");
+    expect(p.rows[0].warnings.join(" ")).toContain("RoadName");
+  });
+  it("RoadName wins over base code", () => {
+    const p = matchOpeningImport({
+      rows: [{ rowNumber: 1, roadCode: "L021", roadName: "Rajkheta", sor: "2.3", rate: 7, openingQty: 5 }],
+      roads: dupRoads, boqItems: dupBoq, existingOpening: [],
+    });
+    expect(p.summary.matched).toBe(1);
+    expect(p.rows[0].roadCodeMatched).toBe("L021B");
+  });
+  it("parses RoadName column", () => {
+    const { rows } = parseOpeningImportRows([
+      { RoadCode: "L021", RoadName: "Rajkheta", SOR: "2.3", Rate: "7", OpeningQty: "5" },
+    ]);
+    expect(rows[0].roadName).toBe("Rajkheta");
+  });
+});
