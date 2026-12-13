@@ -2476,6 +2476,10 @@ export async function getDashboardStats(projectId?: number) {
   const boqList = projectId ? boqRowsAll.filter((b: any) => b.projectId === projectId) : boqRowsAll;
   const openingByItem = await openingQtyByBoqItem(db, projectId);
   const approvedByItem = await approvedQtyByBoqItem(db, projectId);
+  const projectRows = await db.select().from(projects);
+  const agreementAmount = parseFloat(String(
+    (projectId ? projectRows.find((p: any) => p.id === projectId) : projectRows[0])?.agreementAmount ?? 0,
+  )) || null;
   const overallPct = overallProgressPercent(
     boqList.map((b: any) => ({
       contractQty: parseFloat(String(b.contractQuantity || 0)),
@@ -2488,7 +2492,8 @@ export async function getDashboardStats(projectId?: number) {
           })
         : parseFloat(String(b.executedQuantity || 0)),
       rate: parseFloat(String(b.rate || 0)),
-    }))
+    })),
+    agreementAmount,
   );
   const overallPhysicalProgress = (overallPct ?? 0).toFixed(2);
 

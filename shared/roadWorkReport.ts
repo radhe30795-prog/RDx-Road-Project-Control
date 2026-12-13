@@ -5,12 +5,15 @@
  * come from BOQ (executed = opening balance + Approved e-MB) and the
  * Pul-Puliya structures register. Nothing is invented here.
  *
- * Pavement summary measure: percentage of pavement BOQ value executed
- * (GSB + WMM + bituminous + CC panel items, value-weighted by rate).
- * A single quantity unit cannot cover Cum layers and Sqm bituminous
- * items, and the top (bituminous) layer may not have started while
- * GSB/WMM are well advanced, so area-completed would read zero and
- * mislead. Layer quantities are shown in the road detail.
+ * Pavement summary measure: kilometres. Total = road length.
+ * Completed km = billed top-layer progress (bituminous OGPC + CC
+ * panel items, value-weighted executed vs BOQ) x total length, so a
+ * road whose top layer is not yet billed shows 0 km completed even
+ * when GSB/WMM are advanced; layer quantities are in the detail.
+ * Drain completed uses the billed PCC drain BOQ item proportion when
+ * billed quantity exists, otherwise the structures register.
+ * Culverts/retaining/toe wall have no single BOQ item mapping, so
+ * they use the register completedQuantity/status. No double counting.
  */
 
 export type WorkReportRoad = {
@@ -83,7 +86,7 @@ export type RoadWorkRow = {
   roadCode: string;
   roadName: string;
   roadLengthKm: number;
-  /** Pavement in percent of pavement BOQ value (total = 100). */
+  /** Pavement length in km (total = road length). */
   pavement: TotalCompletedBalance;
   culverts: TotalCompletedBalance; // Nos
   drain: TotalCompletedBalance; // m
@@ -173,15 +176,11 @@ export function buildRoadWorkReport(
   const rows: RoadWorkRow[] = roads.map((road) => {
     const items = boqItems.filter((b) => b.roadId === road.id);
     const pavementDetail: PavementDetailRow[] = [];
-    let pavementContractValue = 0;
-    let pavementExecutedValue = 0;
     for (const item of items) {
       const layer = pavementLayer(item);
       if (!layer) continue;
       // Zero-quantity BOQ rows (item not applicable on this road) add noise.
       if (Number(item.contractQty) <= 0 && Number(item.executedQty) <= 0) continue;
-      pavementContractValue += Number(item.contractQty) * Number(item.rate);
-      pavementExecutedValue += Number(item.executedQty) * Number(item.rate);
       const t = tcb(Number(item.contractQty), Number(item.executedQty));
       pavementDetail.push({
         layer,
@@ -191,9 +190,17 @@ export function buildRoadWorkReport(
         ...t,
       });
     }
-    const pavementPct = pavementContractValue > 0
-      ? (pavementExecutedValue / pavementContractValue) * 100
-      : 0;
+    // Completed pavement km from billed top layer only (BT OGPC + CC).
+    let topContractValue = 0;
+    let topExecutedValue = 0;
+    for (const item of items) {
+      const sor = sorOf(item.itemCode);
+      if (sor !== "5.13" && sor !== "6.1" && sor !== "6.8") continue;
+      topContractValue += Number(item.contractQty) * Number(item.rate);
+      topExecutedValue += Number(item.executedQty) * Number(item.rate);
+    }
+    const topProportion = topContractValue > 0 ? topExecutedValue / topContractValue : 0;
+    const pavementCompletedKm = Number(road.roadLengthKm || 0) * topProportion;
 
     const roadStructures = structures.filter((s) => s.roadId === road.id);
     const structureDetail: StructureDetailRow[] = roadStructures.map((s) => {
@@ -222,9 +229,17 @@ export function buildRoadWorkReport(
       roadCode: road.roadCode,
       roadName: road.roadName,
       roadLengthKm: Number(road.roadLengthKm || 0),
-      pavement: tcb(100, pavementPct),
+      pavement: tcb(Number(road.roadLengthKm || 0), pavementCompletedKm),
       culverts: structureTotals(roadStructures, CULVERT_TYPES),
-      drain: structureTotals(roadStructures, "Drain"),
+      drain: (() => {
+        const register = structureTotals(roadStructures, "Drain");
+        const drainItem = items.find((i) => sorOf(i.itemCode) === "6.5");
+        if (drainItem && Number(drainItem.contractQty) > 0 && Number(drainItem.executedQty) > 0 && register.total > 0) {
+          const proportion = Number(drainItem.executedQty) / Number(drainItem.contractQty);
+          return tcb(register.total, register.total * proportion);
+        }
+        return register;
+      })(),
       retainingWall: structureTotals(roadStructures, "Retaining Wall"),
       toeWall: structureTotals(roadStructures, "Toe Wall"),
       pavementDetail,
@@ -232,16 +247,6 @@ export function buildRoadWorkReport(
     };
   });
 
-  // Overall pavement % is value-weighted across roads, not an average of %.
-  let totalContractValue = 0;
-  let totalExecutedValue = 0;
-  for (const item of boqItems) {
-    if (!pavementLayer(item)) continue;
-    if (!roads.some((r) => r.id === item.roadId)) continue;
-    totalContractValue += Number(item.contractQty) * Number(item.rate);
-    totalExecutedValue += Number(item.executedQty) * Number(item.rate);
-  }
-  const overallPct = totalContractValue > 0 ? (totalExecutedValue / totalContractValue) * 100 : 0;
 
   const sum = (pick: (r: RoadWorkRow) => TotalCompletedBalance) =>
     tcb(
@@ -253,7 +258,7 @@ export function buildRoadWorkReport(
     rows,
     total: {
       roadLengthKm: rows.reduce((a, r) => a + r.roadLengthKm, 0),
-      pavement: tcb(100, overallPct),
+      pavement: sum((r) => r.pavement),
       culverts: sum((r) => r.culverts),
       drain: sum((r) => r.drain),
       retainingWall: sum((r) => r.retainingWall),

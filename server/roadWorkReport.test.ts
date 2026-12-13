@@ -31,16 +31,23 @@ describe("road-wise work report", () => {
     expect(pavementLayer(boq[4])).toBe("CC Pavement");
   });
 
-  it("pavement % is value-weighted; balance = 100 - completed", () => {
+  it("pavement in km: completed from billed top layer x road length", () => {
     const r = buildRoadWorkReport(roads, boq, structures);
-    // Road 1: executed value 500 of contract 3000 = 16.67%
-    expect(r.rows[0].pavement.completed).toBeCloseTo(16.67, 1);
-    expect(r.rows[0].pavement.balance).toBeCloseTo(83.33, 1);
-    // Road 2: fully executed panel concrete; zero-qty CC row excluded from detail
-    expect(r.rows[1].pavement.completed).toBeCloseTo(100, 5);
+    // Road 1: GSB billed but top layer (OGPC) not billed -> 0 km completed of 2 km
+    expect(r.rows[0].pavement).toMatchObject({ total: 2, completed: 0, balance: 2 });
+    // Road 2: panel concrete fully billed -> full 3 km; zero-qty CC row excluded
+    expect(r.rows[1].pavement).toMatchObject({ total: 3, completed: 3, balance: 0 });
     expect(r.rows[1].pavementDetail).toHaveLength(1);
-    // Overall weighted: (500 + 1000) / (3000 + 1000) = 37.5%
-    expect(r.total.pavement.completed).toBeCloseTo(37.5, 5);
+    expect(r.total.pavement).toMatchObject({ total: 5, completed: 3, balance: 2 });
+  });
+
+  it("drain completed follows billed drain item proportion when billed", () => {
+    const withDrain = [...boq, { id: 7, roadId: 1, itemCode: "R1-6.5", chapter: "Chapter 6", description: "PCC Drain", unit: "Cum", contractQty: 100, rate: 10, executedQty: 25 }];
+    const r = buildRoadWorkReport(roads, withDrain, structures);
+    // Register total 200 m x billed proportion 25% = 50 m (register completed also 50 here)
+    expect(r.rows[0].drain.completed).toBeCloseTo(50, 5);
+    const r2 = buildRoadWorkReport(roads, withDrain.map((b) => b.id === 7 ? { ...b, executedQty: 50 } : b), structures);
+    expect(r2.rows[0].drain.completed).toBeCloseTo(100, 5);
   });
 
   it("structures: culverts in Nos, drain/walls in metres, completed status counts full", () => {

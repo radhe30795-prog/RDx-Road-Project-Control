@@ -163,16 +163,19 @@ export function billedDifference(params: {
  * is not capped per item here so the % tracks billed amount over
  * agreement amount. Returns null when there is no priced BOQ.
  */
-export function overallProgressPercent(items: RoadProgressItem[]): number | null {
+export function overallProgressPercent(items: RoadProgressItem[], agreementAmount?: number | null): number | null {
   let contractVal = 0;
   let execVal = 0;
   for (const it of items) {
     const cq = it.contractQty || 0;
     const rate = it.rate || 0;
-    if (cq <= 0 || rate <= 0) continue;
-    contractVal += cq * rate;
+    if (rate <= 0) continue;
+    if (cq > 0) contractVal += cq * rate;
     execVal += Math.max(0, it.executedQty || 0) * rate;
   }
-  if (contractVal <= 0) return null;
-  return parseFloat(Math.min(100, (execVal / contractVal) * 100).toFixed(2));
+  // Agreement amount (user-set) is the denominator when present,
+  // otherwise total BOQ amount.
+  const denominator = agreementAmount && agreementAmount > 0 ? agreementAmount : contractVal;
+  if (denominator <= 0) return null;
+  return parseFloat(Math.min(100, (execVal / denominator) * 100).toFixed(2));
 }

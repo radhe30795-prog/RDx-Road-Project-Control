@@ -51,6 +51,9 @@ export const projects = mysqlTable("projects", {
   agreementEndDate: varchar("agreementEndDate", { length: 20 }).notNull(),
   status: mysqlEnum("status", ["Not Started", "In Progress", "Completed", "On Hold"]).default("In Progress").notNull(),
   overallProgress: decimal("overallProgress", { precision: 5, scale: 2 }).default("0.00").notNull(),
+  // Agreement (contract) amount in rupees; overall progress denominator
+  // when set. Null = fall back to total BOQ amount.
+  agreementAmount: decimal("agreementAmount", { precision: 16, scale: 2 }),
   remarks: text("remarks"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),

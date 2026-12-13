@@ -102,6 +102,7 @@ export const appRouter = router({
         agreementEndDate: z.string().min(4),
         status: z.enum(["Not Started", "In Progress", "Completed", "On Hold"]),
         overallProgress: z.string(),
+        agreementAmount: z.string().optional().nullable(),
         remarks: z.string().optional().nullable(),
       }))
       .mutation(async ({ input }) => {

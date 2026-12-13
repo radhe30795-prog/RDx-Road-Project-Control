@@ -30,7 +30,7 @@ export default function RoadWorkReportPage() {
     if (!data) return;
     const head = [
       "Road", "Length (km)",
-      "Pavement Total (%)", "Pavement Completed (%)", "Pavement Balance (%)",
+      "Pavement Total (km)", "Pavement Completed (km)", "Pavement Balance (km)",
       "Culverts Total (Nos)", "Culverts Completed (Nos)", "Culverts Balance (Nos)",
       "Drain Total (m)", "Drain Completed (m)", "Drain Balance (m)",
       "Retaining Wall Total (m)", "Retaining Wall Completed (m)", "Retaining Wall Balance (m)",
@@ -38,7 +38,7 @@ export default function RoadWorkReportPage() {
     ];
     const line = (name: string, km: number, r: any) => [
       name, km,
-      100, +r.pavement.completed.toFixed(2), +r.pavement.balance.toFixed(2),
+      +r.pavement.total.toFixed(2), +r.pavement.completed.toFixed(2), +r.pavement.balance.toFixed(2),
       r.culverts.total, r.culverts.completed, r.culverts.balance,
       r.drain.total, r.drain.completed, r.drain.balance,
       r.retainingWall.total, r.retainingWall.completed, r.retainingWall.balance,
@@ -46,7 +46,7 @@ export default function RoadWorkReportPage() {
     ];
     const summary = [
       ["Road-wise Work Report"],
-      ["Pavement % = value-weighted progress of pavement BOQ items (GSB, WMM, Bituminous, CC). Executed = opening balance + Approved e-MB. Culverts/drain/walls from structures register."],
+      ["Pavement completed km = billed top-layer (BT/CC) progress x road length. Executed = opening balance + Approved e-MB. Drain completed from billed drain item where billed, otherwise register; culverts/walls from structures register."],
       [],
       head,
       ...data.rows.map((r) => line(`${r.roadCode} — ${r.roadName}`, r.roadLengthKm, r)),
@@ -80,10 +80,12 @@ export default function RoadWorkReportPage() {
           <h1 className="text-2xl font-black text-slate-900">Road-wise Work Report</h1>
           <p className="mt-1 max-w-3xl text-sm text-slate-600">
             Pavement, culverts, drain, retaining wall and toe wall — total, completed and balance
-            for every road. Pavement is shown as percentage of pavement BOQ value executed
-            (GSB, WMM, Bituminous and CC items); executed quantity is opening balance plus
-            Approved e-MB. Culvert, drain and wall figures are from the structures register.
-            Click a road for layer-wise and structure-wise detail.
+            for every road. Pavement is in kilometres: total is the road length and completed
+            length is the billed top-layer (bituminous / CC) progress applied to that length, so
+            GSB/WMM progress is seen in the layer detail until the top layer is billed. Executed
+            quantity is opening balance plus Approved e-MB. Drain completion follows the billed
+            drain item where billed, otherwise the structures register; culvert and wall figures
+            are from the structures register. Click a road for detail.
           </p>
         </div>
         <div className="flex gap-2 print:hidden">
@@ -108,7 +110,7 @@ export default function RoadWorkReportPage() {
             <thead>
               <tr className="bg-slate-900 text-white">
                 <th rowSpan={2} className="px-3 py-2 text-left align-bottom">Road</th>
-                <th colSpan={3} className="border-l border-slate-700 px-2 py-2 text-center">Pavement (%)</th>
+                <th colSpan={3} className="border-l border-slate-700 px-2 py-2 text-center">Pavement (km)</th>
                 <th colSpan={3} className="border-l border-slate-700 px-2 py-2 text-center">Culverts (Nos)</th>
                 <th colSpan={3} className="border-l border-slate-700 px-2 py-2 text-center">Drain (m)</th>
                 <th colSpan={3} className="border-l border-slate-700 px-2 py-2 text-center">Retaining Wall (m)</th>
@@ -142,7 +144,7 @@ export default function RoadWorkReportPage() {
                         {r.roadName} · {fmt(r.roadLengthKm, 2)} km
                       </span>
                     </td>
-                    <Cells value={r.pavement} digits={1} />
+                    <Cells value={r.pavement} digits={2} />
                     <Cells value={r.culverts} />
                     <Cells value={r.drain} />
                     <Cells value={r.retainingWall} />
@@ -221,7 +223,7 @@ export default function RoadWorkReportPage() {
                 <td className="px-3 py-2">TOTAL
                   <span className="block text-xs font-semibold text-slate-500">{fmt(data.total.roadLengthKm, 2)} km</span>
                 </td>
-                <Cells value={data.total.pavement} digits={1} />
+                <Cells value={data.total.pavement} digits={2} />
                 <Cells value={data.total.culverts} />
                 <Cells value={data.total.drain} />
                 <Cells value={data.total.retainingWall} />
