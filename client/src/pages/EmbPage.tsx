@@ -306,14 +306,11 @@ export default function EmbPage() {
         </div>
         <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-sm">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">Total Measurement Value</span>
-          <span className="text-xl sm:text-2xl font-extrabold text-emerald-600 font-mono mt-1 block">
+          <span className="text-xl sm:text-2xl font-extrabold text-emerald-600 font-mono mt-1 block"
+            title={`₹${stats.totalValue.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`}>
             ₹{(stats.totalValue / 10000000).toFixed(2)} Cr
           </span>
-          <span className="text-[10px] text-emerald-700 mt-0.5 block font-semibold">
-            {openingAmount > 0
-              ? `Incl. paper-MB opening ₹${(openingAmount / 10000000).toFixed(2)} Cr`
-              : "Tender rate evaluated"}
-          </span>
+          <span className="text-[10px] text-slate-500 mt-0.5 block">Tender rate evaluated</span>
         </div>
         <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-sm">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">Approved Records</span>

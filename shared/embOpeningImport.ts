@@ -21,6 +21,13 @@
  *
  * Duplicate rows inside the file (same road+SOR+rate) are merged by
  * summing quantity, with a warning, so re-import stays idempotent.
+ *
+ * Negative OpeningQty is an ADJUSTMENT row: where Approved e-MB quantity
+ * already in the ERP exceeds the approved billed cumulative for an
+ * item, the net opening delta for that item is negative. It is matched
+ * and written like any other row (flagged in preview) so that
+ * opening + Approved equals the approved billed quantity exactly and
+ * the ERP cumulative matches the approved bill total. Zero is skipped.
  */
 
 import { sorFromItemCode } from "./embPhase2";
@@ -89,6 +96,8 @@ export interface OpeningImportPreviewRow {
   /** existing opening qty summed over the matched BOQ rows */
   existingOpeningQty: number;
   amount: number;
+  /** negative-quantity adjustment row (see header note) */
+  isAdjustment?: boolean;
 }
 
 export interface OpeningImportPreview {
@@ -101,6 +110,9 @@ export interface OpeningImportPreview {
     skippedZero: number;
     duplicatesInFileMerged: number;
     withExistingOpening: number;
+    /** matched negative-quantity adjustment rows and their (negative) amount */
+    adjustments: number;
+    adjustmentAmount: number;
     totalOpeningAmount: number;
     /** amount that will be written under the chosen mode */
     amountToWriteReplace: number;
@@ -232,17 +244,12 @@ export function matchOpeningImport(params: {
 }): OpeningImportPreview {
   const { roads, boqItems, existingOpening } = params;
 
-  // Negative/zero rows are rejected/skipped BEFORE merging, so they can
-  // never hide inside a summed duplicate.
+  // Zero rows are skipped BEFORE merging. Negative rows are adjustment
+  // rows and stay valid - they are flagged, never hidden.
   const previewRows: OpeningImportPreviewRow[] = [];
   const validRows: OpeningImportRow[] = [];
   for (const row of params.rows) {
-    if (row.openingQty < 0) {
-      previewRows.push({
-        row, status: "rejected", warnings: [], parts: [], existingOpeningQty: 0,
-        amount: 0, reason: "Negative opening quantity is not allowed",
-      });
-    } else if (row.openingQty === 0) {
+    if (row.openingQty === 0) {
       previewRows.push({
         row, status: "skipped-zero", warnings: [], parts: [], existingOpeningQty: 0,
         amount: 0, reason: "Zero quantity - skipped",
@@ -277,9 +284,15 @@ export function matchOpeningImport(params: {
     if (mergedCount > 1) {
       warnings.push(`${mergedCount} duplicate rows in file merged (quantities summed)`);
     }
+    if (row.openingQty < 0) {
+      warnings.push(
+        `Adjustment row: negative opening quantity ${row.openingQty} - Approved e-MB exceeds approved billed cumulative for this item, net delta written as-is`
+      );
+    }
     const base: OpeningImportPreviewRow = {
       row, status: "unmatched", warnings, parts: [],
       existingOpeningQty: 0, amount: round3(row.openingQty * row.rate),
+      isAdjustment: row.openingQty < 0,
     };
 
     // ---- Road resolution ----
@@ -443,7 +456,7 @@ export function matchOpeningImport(params: {
     const existingOpeningQty = round3(
       parts.reduce((s, p) => s + (existingByBoq.get(p.boqItemId) || 0), 0)
     );
-    if (existingOpeningQty > 0) {
+    if (existingOpeningQty !== 0) {
       warnings.push(`Existing opening balance ${existingOpeningQty} already recorded for this item`);
     }
 
@@ -468,11 +481,13 @@ export function matchOpeningImport(params: {
     rejected: previewRows.filter((r) => r.status === "rejected").length,
     skippedZero: previewRows.filter((r) => r.status === "skipped-zero").length,
     duplicatesInFileMerged,
-    withExistingOpening: matched.filter((r) => r.existingOpeningQty > 0).length,
+    withExistingOpening: matched.filter((r) => r.existingOpeningQty !== 0).length,
+    adjustments: matched.filter((r) => r.isAdjustment).length,
+    adjustmentAmount: round3(matched.filter((r) => r.isAdjustment).reduce((s, r) => s + r.amount, 0)),
     totalOpeningAmount: round3(matched.reduce((s, r) => s + r.amount, 0)),
     amountToWriteReplace: round3(matched.reduce((s, r) => s + r.amount, 0)),
     amountToWriteSkip: round3(
-      matched.filter((r) => r.existingOpeningQty <= 0).reduce((s, r) => s + r.amount, 0)
+      matched.filter((r) => r.existingOpeningQty === 0).reduce((s, r) => s + r.amount, 0)
     ),
   };
   return { rows: previewRows, summary };

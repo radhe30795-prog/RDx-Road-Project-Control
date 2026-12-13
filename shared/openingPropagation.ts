@@ -75,7 +75,10 @@ export function roadProgressPercent(items: RoadProgressItem[]): number | null {
     const rate = it.rate || 0;
     if (cq <= 0 || rate <= 0) continue;
     contractVal += cq * rate;
-    execVal += Math.min(it.executedQty || 0, cq) * rate;
+    // Floor at 0: a negative adjustment opening must never make an
+    // item contribute negative progress (executed = opening + Approved
+    // is the approved billed qty, which is never below zero).
+    execVal += Math.max(0, Math.min(it.executedQty || 0, cq)) * rate;
   }
   if (contractVal <= 0) return null;
   return parseFloat(Math.min(100, (execVal / contractVal) * 100).toFixed(2));
@@ -109,8 +112,9 @@ export function measurementValueWithOpening(
  * Cumulative executed gross with its two components, for display:
  * Approved e-MB amount (entries already in the ERP) + paper-MB opening
  * amount (billed before e-MB, entered as opening delta) = cumulative.
- * This is ERP executed gross before any pending deduction in the next
- * RA bill — it is NOT claimed to equal the department Bill Form total.
+ * With net-delta opening rows (negative adjustments where
+ * Approved exceeds the approved billed cumulative) this cumulative
+ * equals the approved billed total exactly.
  */
 export function cumulativeExecutedAmount(params: {
   approvedEmbAmount: number;

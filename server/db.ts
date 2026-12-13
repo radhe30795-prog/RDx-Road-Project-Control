@@ -1279,7 +1279,10 @@ export async function saveOpeningBalance(data: {
   const db = await getDb();
   if (!db) throw new Error("Database not connected");
   const qty = parseFloat(String(data.openingQty));
-  if (isNaN(qty) || qty < 0) throw new Error("Opening quantity cannot be negative.");
+  // Negative qty is allowed: it is an adjustment where Approved e-MB
+  // already in the ERP exceeds the approved billed cumulative, so that
+  // opening + Approved equals the approved billed quantity exactly.
+  if (isNaN(qty)) throw new Error("Opening quantity is not a number.");
   const existing = await db.select().from(embOpeningBalances).where(and(
     eq(embOpeningBalances.projectId, data.projectId),
     eq(embOpeningBalances.roadId, data.roadId),
@@ -1381,7 +1384,7 @@ export async function importOpeningBalances(
 
   for (const r of preview.rows) {
     if (r.status !== "matched") continue;
-    if (mode === "skip" && r.existingOpeningQty > 0) {
+    if (mode === "skip" && r.existingOpeningQty !== 0) {
       skippedExisting += 1;
       continue;
     }

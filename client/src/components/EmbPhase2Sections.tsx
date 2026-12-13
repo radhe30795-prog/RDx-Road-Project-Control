@@ -11,7 +11,6 @@ import {
   type OpeningImportRow,
 } from "../../../shared/embOpeningImport";
 import { cumulativeExecutedAmount } from "../../../shared/openingPropagation";
-import BilledCumulativeCard from "./BilledCumulativeCard";
 
 /**
  * OMMAS-level e-MB Phase 2 sections (2026-12-13): Opening Balance,
@@ -361,41 +360,18 @@ export default function EmbPhase2Sections(props: {
             </span>
           </div>
 
-          <div className="border-2 border-emerald-200 bg-emerald-50/50 rounded-lg p-3 flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 block">
-                Cumulative executed (Opening + Approved e-MB)
-              </span>
-              <span className="text-2xl font-black text-slate-900">
-                ₹{(cumulative.cumulativeAmount / 10000000).toFixed(2)} Cr
-              </span>
-              <span className="text-[11px] text-slate-500 block">
-                ₹{fmt(cumulative.cumulativeAmount, 0)} — ERP executed gross before pending
-                deduction in the next RA bill; not claimed equal to the department Bill Form total.
-              </span>
-            </div>
-            <div className="text-xs text-slate-600 space-y-1">
-              <div>
-                Paper-MB opening:{" "}
-                <strong className="text-slate-900">
-                  ₹{(cumulative.openingAmount / 10000000).toFixed(2)} Cr
-                </strong>{" "}
-                ({(openingRows || []).length} items)
-              </div>
-              <div>
-                + Approved e-MB:{" "}
-                <strong className="text-slate-900">
-                  ₹{(cumulative.approvedEmbAmount / 10000000).toFixed(2)} Cr
-                </strong>
-              </div>
-            </div>
+          <div className="border border-slate-200 bg-white rounded-lg p-3">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+              Cumulative Executed
+            </span>
+            <span className="text-2xl font-black text-slate-900"
+              title={`₹${fmt(cumulative.cumulativeAmount, 0)}`}>
+              ₹{(cumulative.cumulativeAmount / 10000000).toFixed(2)} Cr
+            </span>
+            <span className="text-[11px] text-slate-500 block">
+              ₹{fmt(cumulative.cumulativeAmount, 0)}
+            </span>
           </div>
-
-          <BilledCumulativeCard
-            projectId={projectId}
-            erpCumulativeAmount={cumulative.cumulativeAmount}
-            isAdmin={isAdmin}
-          />
 
           {isAdmin && (
             <div className="border border-slate-200 rounded-lg p-3 space-y-3 bg-slate-50">
@@ -432,6 +408,11 @@ export default function EmbPhase2Sections(props: {
                     <span className="px-2 py-1 rounded bg-red-100 text-red-800">Rejected: {importPreview.summary.rejected}</span>
                     <span className="px-2 py-1 rounded bg-slate-200 text-slate-700">Zero skipped: {importPreview.summary.skippedZero}</span>
                     <span className="px-2 py-1 rounded bg-amber-100 text-amber-800">Already has opening: {importPreview.summary.withExistingOpening}</span>
+                    {(importPreview.summary.adjustments ?? 0) > 0 && (
+                      <span className="px-2 py-1 rounded bg-orange-100 text-orange-800">
+                        Adjustment (negative): {importPreview.summary.adjustments} rows, ₹{fmt(importPreview.summary.adjustmentAmount, 2)}
+                      </span>
+                    )}
                     <span className="px-2 py-1 rounded bg-blue-100 text-blue-800">
                       Total opening amount: ₹{fmt(importPreview.summary.totalOpeningAmount, 2)}
                     </span>
@@ -447,16 +428,16 @@ export default function EmbPhase2Sections(props: {
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {importPreview.rows.map((r) => (
-                          <tr key={r.row.rowNumber} className={r.status === "matched" ? "" : "bg-red-50/60"}>
+                          <tr key={r.row.rowNumber} className={r.status !== "matched" ? "bg-red-50/60" : r.isAdjustment ? "bg-orange-50/70" : ""}>
                             <td className="p-2">{r.row.rowNumber}</td>
                             <td className="p-2 font-semibold">{r.roadCodeMatched || r.row.roadCode}</td>
                             <td className="p-2 font-mono">SOR {r.row.sor} @ ₹{fmt(r.row.rate, 2)}{r.unit ? `/${r.unit}` : ""}
                               {r.description && <span className="block text-[9px] text-slate-400 font-sans truncate max-w-[200px]">{r.description}</span>}</td>
                             <td className="p-2 text-right font-mono font-bold">{fmt(r.row.openingQty)}</td>
                             <td className="p-2 text-right font-mono">{fmt(r.amount, 2)}</td>
-                            <td className={`p-2 text-right font-mono ${r.existingOpeningQty > 0 ? "text-amber-700 font-bold" : ""}`}>{fmt(r.existingOpeningQty)}</td>
+                            <td className={`p-2 text-right font-mono ${r.existingOpeningQty !== 0 ? "text-amber-700 font-bold" : ""}`}>{fmt(r.existingOpeningQty)}</td>
                             <td className="p-2">
-                              <span className={`font-bold ${r.status === "matched" ? "text-emerald-700" : "text-red-700"}`}>{r.status}</span>
+                              <span className={`font-bold ${r.status === "matched" ? "text-emerald-700" : "text-red-700"}`}>{r.status}{r.isAdjustment ? " (adjustment)" : ""}</span>
                               {r.reason && <span className="block text-[10px] text-red-600">{r.reason}</span>}
                               {r.warnings.map((w, i) => (
                                 <span key={i} className="block text-[10px] text-amber-700">⚠ {w}</span>
@@ -525,7 +506,7 @@ export default function EmbPhase2Sections(props: {
             </div>
             <div>
               <label className={labelCls}>Opening Quantity *</label>
-              <input type="number" step="0.001" min="0" value={obQty} onChange={(e) => setObQty(e.target.value)} className={inputCls} placeholder="0.000" />
+              <input type="number" step="0.001" value={obQty} onChange={(e) => setObQty(e.target.value)} className={inputCls} placeholder="0.000" />
             </div>
             <div>
               <label className={labelCls}>As-on Date</label>

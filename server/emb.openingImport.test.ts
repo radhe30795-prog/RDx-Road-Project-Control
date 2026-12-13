@@ -55,19 +55,55 @@ describe("matchOpeningImport", () => {
     expect(preview.summary.totalOpeningAmount).toBe(40 * 2500 + 10 * 500.004);
   });
 
-  it("rejects negative, skips zero, flags unmatched with rate reason", () => {
+  it("skips zero, flags unmatched with rate reason", () => {
     const preview = matchOpeningImport({
       rows: [
-        { rowNumber: 1, roadCode: "L001", sor: "2.6(A)", rate: 500, openingQty: -5 },
         { rowNumber: 2, roadCode: "L001", sor: "2.6(A)", rate: 500, openingQty: 0 },
         { rowNumber: 3, roadCode: "L001", sor: "2.6(A)", rate: 999, openingQty: 5 },
         { rowNumber: 4, roadCode: "L999", sor: "2.6(A)", rate: 500, openingQty: 5 },
       ],
       roads, boqItems, existingOpening: [],
     });
-    expect(preview.summary).toMatchObject({ matched: 0, rejected: 1, skippedZero: 1, unmatched: 2 });
-    expect(preview.rows[2].reason).toContain("does not match BOQ rate");
-    expect(preview.rows[3].reason).toContain("not found");
+    expect(preview.summary).toMatchObject({ matched: 0, rejected: 0, skippedZero: 1, unmatched: 2 });
+    expect(preview.rows[1].reason).toContain("does not match BOQ rate");
+    expect(preview.rows[2].reason).toContain("not found");
+  });
+
+  it("negative adjustment rows match, are flagged, and net into the total", () => {
+    // Synthetic: Approved already in ERP exceeds approved billed qty on
+    // one item, so its net opening delta is negative. Opening total must
+    // be the NET delta so opening + Approved = approved billed total.
+    const preview = matchOpeningImport({
+      rows: [
+        { rowNumber: 1, roadCode: "L001", sor: "2.6(A)", rate: 500, openingQty: 100 },
+        { rowNumber: 2, roadCode: "L001", sor: "7.10(II)", rate: 2500, openingQty: -8 },
+      ],
+      roads, boqItems, existingOpening: [],
+    });
+    expect(preview.summary.matched).toBe(2);
+    expect(preview.summary.adjustments).toBe(1);
+    expect(preview.summary.adjustmentAmount).toBe(-8 * 2500);
+    expect(preview.summary.totalOpeningAmount).toBe(100 * 500 - 8 * 2500);
+    expect(preview.summary.amountToWriteReplace).toBe(preview.summary.totalOpeningAmount);
+    const adj = preview.rows[1];
+    expect(adj.isAdjustment).toBe(true);
+    expect(adj.parts[0].qty).toBe(-8);
+    expect(adj.warnings.join(" ")).toContain("Adjustment row");
+    // Re-import in skip mode: existing negative opening also counts as
+    // existing, so nothing is rewritten.
+    const second = matchOpeningImport({
+      rows: [
+        { rowNumber: 1, roadCode: "L001", sor: "2.6(A)", rate: 500, openingQty: 100 },
+        { rowNumber: 2, roadCode: "L001", sor: "7.10(II)", rate: 2500, openingQty: -8 },
+      ],
+      roads, boqItems,
+      existingOpening: [
+        { roadId: 1, boqItemId: 11, openingQty: "100" },
+        { roadId: 1, boqItemId: 12, openingQty: "-8" },
+      ],
+    });
+    expect(second.summary.withExistingOpening).toBe(2);
+    expect(second.summary.amountToWriteSkip).toBe(0);
   });
 
   it("splits duplicate BOQ sections by agreement qty, total exact, with warning", () => {

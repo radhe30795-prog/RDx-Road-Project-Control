@@ -152,3 +152,19 @@ describe("billed cumulative difference (synthetic amounts only)", () => {
       .toBe("unset");
   });
 });
+
+describe("negative adjustment opening (net delta)", () => {
+  it("executed equals approved billed qty, never negative", () => {
+    // Approved in ERP 50, approved billed cumulative 42 -> opening -8.
+    expect(executedWithOpening({ openingQty: -8, approvedQty: 50 })).toBe(42);
+    const merged = mergeExecutedByItem(new Map([[11, -8]]), new Map([[11, 50]]));
+    expect(merged.get(11)).toBe(42);
+  });
+  it("road progress floors a negative executed contribution at zero", () => {
+    const pct = roadProgressPercent([
+      { contractQty: 100, executedQty: -5, rate: 10 },
+      { contractQty: 100, executedQty: 50, rate: 10 },
+    ]);
+    expect(pct).toBe(25);
+  });
+});

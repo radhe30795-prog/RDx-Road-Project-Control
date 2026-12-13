@@ -23,7 +23,6 @@ import { useRole } from "../components/AppLayout";
 import DateDprDetailModal from "../components/DateDprDetailModal";
 import { downloadRaBillExcel } from "../lib/raBillExcel";
 import { cumulativeExecutedAmount } from "@shared/openingPropagation";
-import BilledCumulativeCard from "../components/BilledCumulativeCard";
 
 const WORKFLOW_STAGES = [
   "Measurement",
@@ -335,48 +334,19 @@ export default function BillingPage() {
         </div>
       </div>
 
-      {/* Cumulative executed gross: opening (paper-MB) + Approved e-MB */}
-      <div className="bg-white p-4 sm:p-5 rounded-xl border-2 border-emerald-200 shadow-sm">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-emerald-700 block">
-              Cumulative executed (Opening + Approved e-MB)
-            </span>
-            <span className="text-3xl font-black text-slate-900">
-              ₹{(cumulative.cumulativeAmount / 10000000).toFixed(2)} Cr
-            </span>
-            <span className="text-xs text-slate-500 block mt-1">
-              ₹{cumulative.cumulativeAmount.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
-              {selectedRoadId !== "All Roads" ? " (selected road)" : " (all roads)"}
-            </span>
-          </div>
-          <div className="text-xs sm:text-sm text-slate-600 space-y-1">
-            <div>
-              Paper-MB opening:{" "}
-              <strong className="text-slate-900">
-                ₹{(cumulative.openingAmount / 10000000).toFixed(2)} Cr
-              </strong>
-            </div>
-            <div>
-              + Approved e-MB:{" "}
-              <strong className="text-slate-900">
-                ₹{(cumulative.approvedEmbAmount / 10000000).toFixed(2)} Cr
-              </strong>
-            </div>
-            <div className="text-[11px] text-slate-400">
-              ERP executed gross before pending deduction in the next RA bill —
-              not claimed equal to the department Bill Form total.
-            </div>
-          </div>
-        </div>
+      <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
+        <span className="text-xs font-bold uppercase tracking-wider text-slate-400 block">
+          Cumulative Executed
+        </span>
+        <span className="text-3xl font-black text-slate-900"
+          title={`₹${cumulative.cumulativeAmount.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`}>
+          ₹{(cumulative.cumulativeAmount / 10000000).toFixed(2)} Cr
+        </span>
+        <span className="text-xs text-slate-500 block mt-1">
+          ₹{cumulative.cumulativeAmount.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+          {selectedRoadId !== "All Roads" ? " (selected road)" : " (all roads)"}
+        </span>
       </div>
-
-      {/* Billed Cumulative (Approved) vs ERP cumulative, project-wide */}
-      <BilledCumulativeCard
-        projectId={activeProjectId}
-        erpCumulativeAmount={erpCumulativeProjectWide}
-        isAdmin={role === "admin"}
-      />
 
       {/* Filter Toolbar */}
       <div className="flex items-center justify-between bg-white p-3 rounded-xl border border-slate-200">
