@@ -331,27 +331,59 @@ export function matchOpeningImport(params: {
     }
 
     // BOQ candidates per candidate road (SOR + Rate together).
-    const sorKeyOf = (road: ImportRoad) => {
-      const sorText = row.sor.trim().toUpperCase().startsWith(`${road.roadId.trim().toUpperCase()}-`)
-        ? sorFromItemCode(row.sor)
-        : row.sor;
-      return normalizeSor(sorText);
+    // Combined labels ("7.1 (II) + 7.10 (II)") come from bill forms that
+    // group two SOR notations under one rate. Try each component with
+    // the rate: exactly one distinct component matching = match with a
+    // warning naming it; two distinct components both matching the same
+    // rate = ambiguous, unmatched - never guess which section.
+    const sorComponents = Array.from(
+      new Map(
+        row.sor.split("+").map((s) => s.trim()).filter(Boolean)
+          .map((s) => [normalizeSor(s), s] as const)
+      ).values()
+    );
+    const isCombined = row.sor.includes("+");
+    const sorKeyOf = (road: ImportRoad, sorText: string) => {
+      const text = sorText.trim().toUpperCase().startsWith(`${road.roadId.trim().toUpperCase()}-`)
+        ? sorFromItemCode(sorText)
+        : sorText;
+      return normalizeSor(text);
     };
-    const perRoad = candidateRoads.map((road) => ({
-      road,
-      candidates: boqItems.filter(
-        (b) =>
-          b.roadId === road.id &&
-          normalizeSor(sorFromItemCode(b.itemCode)) === sorKeyOf(road) &&
-          Math.abs(parseFloat(String(b.rate || 0)) - row.rate) <= 0.01
-      ),
-    }));
+    const perRoad = candidateRoads.map((road) => {
+      const componentMatches = sorComponents
+        .map((comp) => ({
+          comp,
+          items: boqItems.filter(
+            (b) =>
+              b.roadId === road.id &&
+              normalizeSor(sorFromItemCode(b.itemCode)) === sorKeyOf(road, comp) &&
+              Math.abs(parseFloat(String(b.rate || 0)) - row.rate) <= 0.01
+          ),
+        }))
+        .filter((m) => m.items.length > 0);
+      const ambiguous = componentMatches.length > 1;
+      return {
+        road,
+        ambiguous,
+        ambiguousComponents: componentMatches.map((m) => m.comp),
+        chosenComponent: componentMatches.length === 1 ? componentMatches[0].comp : undefined,
+        candidates: ambiguous ? [] : (componentMatches[0]?.items ?? []),
+      };
+    });
     const roadsWithItem = perRoad.filter((p) => p.candidates.length > 0);
+    if (!roadsWithItem.length && perRoad.some((p) => p.ambiguous)) {
+      const amb = perRoad.find((p) => p.ambiguous)!;
+      previewRows.push({
+        ...base, roadId: amb.road.id, roadCodeMatched: amb.road.roadId,
+        reason: `Combined SOR "${row.sor}" is ambiguous on ${amb.road.roadId}: both ${amb.ambiguousComponents.join(" and ")} exist in BOQ at \u20B9${row.rate} - split the quantity per SOR in the file, not guessed`,
+      });
+      continue;
+    }
     if (!roadsWithItem.length) {
       const first = perRoad[0];
       const sorOnly = boqItems.filter(
         (b) => b.roadId === first.road.id &&
-          normalizeSor(sorFromItemCode(b.itemCode)) === sorKeyOf(first.road)
+          sorComponents.some((comp) => normalizeSor(sorFromItemCode(b.itemCode)) === sorKeyOf(first.road, comp))
       );
       previewRows.push({
         ...base, roadId: first.road.id, roadCodeMatched: first.road.roadId,
@@ -369,6 +401,11 @@ export function matchOpeningImport(params: {
       roadsWithItem[0];
     const road = chosen.road;
     const candidates = chosen.candidates;
+    if (isCombined && chosen.chosenComponent) {
+      warnings.push(
+        `Combined SOR "${row.sor}" matched to component ${chosen.chosenComponent} @ \u20B9${row.rate} on ${road.roadId} (only component present in BOQ at this rate)`
+      );
+    }
     if (!row.roadName && roadsWithItem.length > 1) {
       warnings.push(
         `SOR ${row.sor} @ \u20B9${row.rate} also exists on ${roadsWithItem.filter((p) => p.road.id !== road.id).map((p) => p.road.roadId).join(", ")} - matched to ${road.roadId} by road code. Add a RoadName column if this row belongs to the other road.`

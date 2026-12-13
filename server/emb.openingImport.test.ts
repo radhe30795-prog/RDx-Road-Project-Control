@@ -150,3 +150,37 @@ describe("duplicate base road codes (L021 / L021B pattern)", () => {
     expect(rows[0].roadName).toBe("Rajkheta");
   });
 });
+
+describe("combined SOR labels (A + B)", () => {
+  const combBoq: ImportBoqItem[] = [
+    { id: 31, itemCode: "L001-7.1(I)(i)", projectId: 1, roadId: 1, rate: "100.00", contractQuantity: "500" },
+    { id: 32, itemCode: "L001-7.10(II)", projectId: 1, roadId: 1, rate: "900.00", contractQuantity: "200" },
+    { id: 33, itemCode: "L001-7.1(II)", projectId: 1, roadId: 1, rate: "900.00", contractQuantity: "60" },
+    { id: 34, itemCode: "L002-8.2", projectId: 1, roadId: 2, rate: "300.00", contractQuantity: "100" },
+  ];
+  it("identical components match that SOR with warning", () => {
+    const p = matchOpeningImport({
+      rows: [{ rowNumber: 1, roadCode: "L001", sor: "7.1 (I) (i) + 7.1 (I) (i)", rate: 100, openingQty: 10 }],
+      roads, boqItems: combBoq, existingOpening: [],
+    });
+    expect(p.summary.matched).toBe(1);
+    expect(p.rows[0].warnings.join(" ")).toContain("Combined SOR");
+  });
+  it("only one component at the rate matches it and names it", () => {
+    const p = matchOpeningImport({
+      rows: [{ rowNumber: 1, roadCode: "L002", sor: "8.1 + 8.2", rate: 300, openingQty: 10 }],
+      roads, boqItems: combBoq, existingOpening: [],
+    });
+    expect(p.summary.matched).toBe(1);
+    expect(p.rows[0].warnings.join(" ")).toContain("component 8.2");
+  });
+  it("both components at same rate is ambiguous - unmatched, never guessed", () => {
+    const p = matchOpeningImport({
+      rows: [{ rowNumber: 1, roadCode: "L001", sor: "7.1 (II) + 7.10 (II)", rate: 900, openingQty: 10 }],
+      roads, boqItems: combBoq, existingOpening: [],
+    });
+    expect(p.summary.matched).toBe(0);
+    expect(p.summary.unmatched).toBe(1);
+    expect(p.rows[0].reason).toContain("ambiguous");
+  });
+});
