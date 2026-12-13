@@ -9,7 +9,7 @@ import {
   materialInventory, InsertMaterialInventory,
   grnEntries, InsertGrnEntry,
   materialIssues, InsertMaterialIssue,
-  measurementEntries, InsertMeasurementEntry,
+  measurementEntries, InsertMeasurementEntry, measurementAuditLog,
   materialVariances, InsertMaterialVariance,
   raBillLines, InsertRaBillLine,
   subcontractors, InsertSubcontractor,
@@ -47,6 +47,15 @@ import {
 } from "../drizzle/schema";
 import { ENV } from './_core/env';
 import mysql from "mysql2/promise";
+import {
+  actorLabel,
+  initialEmbStatus,
+  isReturnTransition,
+  validateEmbEdit,
+  validateEmbTransition,
+  type EmbActor,
+  type EmbStatus,
+} from "../shared/embWorkflow";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -941,7 +950,51 @@ export async function getMeasurements(roadId?: number, boqItemId?: number, proje
   });
 }
 
-export async function createMeasurement(data: InsertMeasurementEntry) {
+/** Append one e-MB audit row. Best-effort: never blocks the main write. */
+export async function logMeasurementAudit(row: {
+  measurementEntryId: number;
+  mbNo?: string | null;
+  actor: EmbActor;
+  action: string;
+  oldStatus?: string | null;
+  newStatus?: string | null;
+  oldQuantity?: string | null;
+  newQuantity?: string | null;
+  oldRate?: string | null;
+  newRate?: string | null;
+  remarks?: string | null;
+}) {
+  try {
+    const db = await getDb();
+    if (!db) return;
+    await db.insert(measurementAuditLog).values({
+      measurementEntryId: row.measurementEntryId,
+      mbNo: row.mbNo ?? null,
+      actor: actorLabel(row.actor),
+      actorRole: row.actor.role,
+      action: row.action,
+      oldStatus: row.oldStatus ?? null,
+      newStatus: row.newStatus ?? null,
+      oldQuantity: row.oldQuantity ?? null,
+      newQuantity: row.newQuantity ?? null,
+      oldRate: row.oldRate ?? null,
+      newRate: row.newRate ?? null,
+      remarks: row.remarks ?? null,
+    });
+  } catch (err) {
+    console.warn("[e-MB audit] could not write audit row", err);
+  }
+}
+
+export async function getMeasurementHistory(measurementEntryId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(measurementAuditLog)
+    .where(eq(measurementAuditLog.measurementEntryId, measurementEntryId))
+    .orderBy(desc(measurementAuditLog.id));
+}
+
+export async function createMeasurement(data: InsertMeasurementEntry, actor: EmbActor) {
   const db = await getDb();
   if (!db) throw new Error("Database not connected");
 
@@ -963,16 +1016,34 @@ export async function createMeasurement(data: InsertMeasurementEntry) {
   const amount = (calculatedQty * rate).toFixed(2);
   const unit = data.unit || boqRows[0]?.unit || "Cum";
 
+  // Workflow: non-admin entries always start as Draft; Admin/GM may record
+  // directly at any stage. Identity comes from the authenticated user,
+  // never from client-supplied submittedBy/checkedBy strings.
+  const status = initialEmbStatus(actor, data.status as EmbStatus | undefined);
+  const label = actorLabel(actor);
   const res = await db.insert(measurementEntries).values({
     ...data,
+    status,
+    submittedBy: label,
+    checkedBy: status === "Checked" || status === "Approved" ? label : null,
     unit,
     rate: String(rate),
     calculatedQuantity: String(calculatedQty),
     amount,
   });
 
+  const insertedId = Number((res as any)?.[0]?.insertId ?? (res as any)?.insertId ?? 0);
+  if (insertedId) {
+    await logMeasurementAudit({
+      measurementEntryId: insertedId, mbNo: data.mbNo, actor, action: "create",
+      oldStatus: null, newStatus: status,
+      oldQuantity: null, newQuantity: String(calculatedQty),
+      oldRate: null, newRate: String(rate), remarks: data.remarks ?? null,
+    });
+  }
+
   // AUTOMATION: If e-MB entry is created as Approved, update BOQ executed quantity
-  if (data.status === "Approved") {
+  if (status === "Approved") {
     if (boqRows.length > 0) {
       const boq = boqRows[0];
       const newExec = (parseFloat(String(boq.executedQuantity)) + calculatedQty).toFixed(3);
@@ -987,7 +1058,7 @@ export async function createMeasurement(data: InsertMeasurementEntry) {
   return res;
 }
 
-export async function updateMeasurement(id: number, data: Partial<InsertMeasurementEntry>) {
+export async function updateMeasurement(id: number, data: Partial<InsertMeasurementEntry>, actor: EmbActor) {
   const db = await getDb();
   if (!db) throw new Error("Database not connected");
 
@@ -1007,19 +1078,51 @@ export async function updateMeasurement(id: number, data: Partial<InsertMeasurem
   const rate = data.rate !== undefined ? parseFloat(String(data.rate)) : parseFloat(String(current.rate));
   const amount = (calculatedQty * rate).toFixed(2);
 
+  // --- OMMAS-level workflow enforcement (Admin/GM is never blocked) ---
+  const fromStatus = current.status as EmbStatus;
+  const toStatus = (data.status ?? current.status) as EmbStatus;
+  const fieldEdit =
+    data.length !== undefined || data.width !== undefined || data.depth !== undefined ||
+    data.calculatedQuantity !== undefined || data.rate !== undefined;
+  if (fieldEdit) {
+    const editCheck = validateEmbEdit({ status: fromStatus, actor });
+    if (!editCheck.ok) throw new Error(editCheck.error);
+  }
+  if (toStatus !== fromStatus) {
+    const check = validateEmbTransition({
+      from: fromStatus, to: toStatus, actor,
+      submittedBy: current.submittedBy, checkedBy: current.checkedBy,
+      remarks: data.remarks ?? current.remarks,
+    });
+    if (!check.ok) throw new Error(check.error);
+  }
+
+  const label = actorLabel(actor);
+  const { submittedBy: _ignoredSubmittedBy, checkedBy: _ignoredCheckedBy, ...safeData } = data as any;
+  const identityPatch: Partial<InsertMeasurementEntry> = {};
+  if (toStatus === "Submitted" && fromStatus !== "Submitted") identityPatch.submittedBy = label;
+  if (toStatus === "Checked" || toStatus === "Approved") identityPatch.checkedBy = label;
+
   const res = await db.update(measurementEntries).set({
-    ...data,
+    ...safeData,
+    ...identityPatch,
+    status: toStatus,
     calculatedQuantity: String(calculatedQty),
     amount,
     updatedAt: new Date(),
   }).where(eq(measurementEntries.id, id));
 
-  // If status transitioned to Approved, update BOQ
-  if (data.status === "Approved" && current.status !== "Approved") {
+  // BOQ executed quantity follows the Approved quantity delta, so approving,
+  // returning an Approved entry (admin) and editing an Approved quantity
+  // (admin) all keep BOQ executed/balance correct.
+  const oldApprovedQty = fromStatus === "Approved" ? parseFloat(String(current.calculatedQuantity)) : 0;
+  const newApprovedQty = toStatus === "Approved" ? calculatedQty : 0;
+  const delta = newApprovedQty - oldApprovedQty;
+  if (delta !== 0) {
     const boqRows = await db.select().from(boqItems).where(eq(boqItems.id, current.boqItemId)).limit(1);
     if (boqRows.length > 0) {
       const boq = boqRows[0];
-      const newExec = (parseFloat(String(boq.executedQuantity)) + calculatedQty).toFixed(3);
+      const newExec = (parseFloat(String(boq.executedQuantity)) + delta).toFixed(3);
       const newBal = (parseFloat(String(boq.contractQuantity)) - parseFloat(newExec)).toFixed(3);
       await db.update(boqItems).set({
         executedQuantity: newExec,
@@ -1027,6 +1130,23 @@ export async function updateMeasurement(id: number, data: Partial<InsertMeasurem
       }).where(eq(boqItems.id, current.boqItemId));
     }
   }
+
+  const action =
+    toStatus !== fromStatus
+      ? isReturnTransition(fromStatus, toStatus) || (fromStatus === "Approved" && toStatus !== "Approved")
+        ? "return"
+        : toStatus === "Submitted" ? "submit"
+        : toStatus === "Checked" ? "check"
+        : toStatus === "Approved" ? "approve"
+        : "edit"
+      : "edit";
+  await logMeasurementAudit({
+    measurementEntryId: id, mbNo: current.mbNo, actor, action,
+    oldStatus: fromStatus, newStatus: toStatus,
+    oldQuantity: String(current.calculatedQuantity), newQuantity: String(calculatedQty),
+    oldRate: String(current.rate), newRate: String(rate),
+    remarks: data.remarks ?? null,
+  });
 
   return res;
 }

@@ -840,8 +840,8 @@ export const appRouter = router({
         checkedBy: z.string().optional(),
         remarks: z.string().optional(),
       }))
-      .mutation(async ({ input }) => {
-        return db.createMeasurement(input);
+      .mutation(async ({ input, ctx }) => {
+        return db.createMeasurement(input, ctx.user);
       }),
     update: roleProcedure(COMMERCIAL_ROLES)
       .input(z.object({
@@ -855,9 +855,14 @@ export const appRouter = router({
         checkedBy: z.string().optional(),
         remarks: z.string().optional(),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { id, ...data } = input;
-        return db.updateMeasurement(id, data);
+        return db.updateMeasurement(id, data, ctx.user);
+      }),
+    history: roleProcedure(COMMERCIAL_ROLES)
+      .input(z.object({ id: z.number() }))
+      .query(async ({ input }) => {
+        return db.getMeasurementHistory(input.id);
       }),
     // DISABLED: Temporary cleanup was for bad 105-row import. Now disabled to protect correct data.
     // The 126-item correct import uses RA-01-* and RA-02-* mbNo patterns.

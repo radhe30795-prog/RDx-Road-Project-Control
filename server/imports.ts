@@ -25,7 +25,7 @@ import {
   hrDesignations,
   hrEmployees,
 } from "../drizzle/schema";
-import { getDb } from "./db";
+import { getDb, logMeasurementAudit } from "./db";
 
 export type WorkbookRows = Record<string, Record<string, unknown>[]>;
 
@@ -302,10 +302,23 @@ async function importRow(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, she
       if (dup.length > 0) {
         return; // already imported, skip
       }
-      await db.insert(measurementEntries).values({
+      const embInsert = await db.insert(measurementEntries).values({
         mbNo: embMbNo, mbDate: text(row, "mbDate"), projectId: resolve(refs.projects, row, "projectId"), roadId: resolve(refs.roads, row, "roadId"), boqItemId: embBoqId, activityId: resolveOptional(refs.activities, row, "taskId"),
         locationFrom: embLocFrom, locationTo: text(row, "locationTo"), length: numberText(row, "length"), width: numberText(row, "width"), depth: numberText(row, "depth"), calculatedQuantity: embQty, unit: text(row, "unit"), rate: numberText(row, "rate"), amount: numberText(row, "amount"), status: (text(row, "status") || "Draft") as any, submittedBy: optional(row, "submittedBy"), checkedBy: optional(row, "checkedBy"), remarks: optional(row, "remarks"),
       });
+      // Audit trail: workbook import is an admin-only path and may legitimately
+      // create Approved entries (RA history); record it like any other action.
+      const embInsertedId = Number((embInsert as any)?.[0]?.insertId ?? (embInsert as any)?.insertId ?? 0);
+      if (embInsertedId) {
+        await logMeasurementAudit({
+          measurementEntryId: embInsertedId, mbNo: embMbNo,
+          actor: { name: "Workbook import", role: "admin" }, action: "import",
+          oldStatus: null, newStatus: text(row, "status") || "Draft",
+          oldQuantity: null, newQuantity: embQty,
+          oldRate: null, newRate: numberText(row, "rate"),
+          remarks: optional(row, "remarks") ?? null,
+        });
+      }
       // AUTOMATION: If imported as Approved, update BOQ executed quantity (matches app UI behavior)
       if ((text(row, "status") || "Draft") === "Approved") {
         const boqRows = await db.select().from(boqItems).where(eq(boqItems.id, embBoqId)).limit(1);

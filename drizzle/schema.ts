@@ -310,6 +310,31 @@ export type MeasurementEntry = typeof measurementEntries.$inferSelect;
 export type InsertMeasurementEntry = typeof measurementEntries.$inferInsert;
 
 /**
+ * 4D-a. e-MB AUDIT TRAIL (OMMAS-level Phase 1)
+ * One row per create / stage transition / edit / import of a measurement
+ * entry. Append-only: rows are never updated or deleted by the app.
+ */
+export const measurementAuditLog = mysqlTable("measurement_audit_log", {
+  id: int("id").autoincrement().primaryKey(),
+  measurementEntryId: int("measurementEntryId").notNull(),
+  mbNo: varchar("mbNo", { length: 70 }),
+  actor: varchar("actor", { length: 255 }).notNull(),
+  actorRole: varchar("actorRole", { length: 64 }),
+  action: varchar("action", { length: 64 }).notNull(), // create | submit | check | approve | return | edit | import
+  oldStatus: varchar("oldStatus", { length: 32 }),
+  newStatus: varchar("newStatus", { length: 32 }),
+  oldQuantity: decimal("oldQuantity", { precision: 14, scale: 3 }),
+  newQuantity: decimal("newQuantity", { precision: 14, scale: 3 }),
+  oldRate: decimal("oldRate", { precision: 14, scale: 2 }),
+  newRate: decimal("newRate", { precision: 14, scale: 2 }),
+  remarks: text("remarks"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export type MeasurementAuditLog = typeof measurementAuditLog.$inferSelect;
+export type InsertMeasurementAuditLog = typeof measurementAuditLog.$inferInsert;
+
+/**
  * 4E. MATERIAL CONSUMPTION VARIANCE
  */
 export const materialVariances = mysqlTable("material_variances", {

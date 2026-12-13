@@ -31,8 +31,10 @@ export default function EmbPage() {
   const [editDepth, setEditDepth] = useState("");
   const [editCalcQty, setEditCalcQty] = useState("");
   const [editRate, setEditRate] = useState("");
-  const [editStatus, setEditStatus] = useState("");
   const [editRemarks, setEditRemarks] = useState("");
+  const [returnEntry, setReturnEntry] = useState<any | null>(null);
+  const [returnRemarks, setReturnRemarks] = useState("");
+  const [historyEntry, setHistoryEntry] = useState<any | null>(null);
 
   // Form states
   const [mbNo, setMbNo] = useState("");
@@ -73,6 +75,11 @@ export default function EmbPage() {
 
   const createMbMutation = trpc.measurements.create.useMutation();
   const updateMbMutation = trpc.measurements.update.useMutation();
+  const isAdmin = role === "admin";
+  const { data: historyRows, isLoading: historyLoading } = trpc.measurements.history.useQuery(
+    { id: historyEntry?.id ?? 0 },
+    { enabled: !!historyEntry }
+  );
 
   // Selected BOQ item for unit and rate
   const selectedBoq = useMemo(() => {
@@ -110,7 +117,7 @@ export default function EmbPage() {
     };
   }, [measurements]);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent, submitAfter = true) => {
     e.preventDefault();
     if (!activeProjectId) {
       toast.error("No active project selected — please select a project first, then retry.");
@@ -118,7 +125,7 @@ export default function EmbPage() {
     }
     const autoNo = mbNo.trim() || `MB-2026-${Date.now().toString().slice(-6)}`;
     try {
-      await createMbMutation.mutateAsync({
+      const created: any = await createMbMutation.mutateAsync({
         mbNo: autoNo,
         mbDate,
         projectId: activeProjectId,
@@ -133,12 +140,16 @@ export default function EmbPage() {
         calculatedQuantity: computedQuantity,
         unit: selectedBoq?.unit || "Cum",
         rate: selectedBoq?.rate ? String(selectedBoq.rate) : "0.00",
-        status: "Submitted",
-        submittedBy: role,
+        status: "Draft",
         remarks: remarks.trim() || undefined,
       });
-
-      toast.success(`e-MB record ${autoNo} submitted for checking!`);
+      const newId = Number(created?.[0]?.insertId ?? created?.insertId ?? 0);
+      if (submitAfter && newId) {
+        await updateMbMutation.mutateAsync({ id: newId, status: "Submitted" });
+        toast.success(`e-MB record ${autoNo} submitted for checking!`);
+      } else {
+        toast.success(`e-MB record ${autoNo} saved as Draft.`);
+      }
       setIsAddOpen(false);
       setMbNo("");
       refetch();
@@ -147,17 +158,23 @@ export default function EmbPage() {
     }
   };
 
-  const handleApprove = async (id: number) => {
+  const handleTransition = async (mb: any, to: string, transitionRemarks?: string) => {
     try {
       await updateMbMutation.mutateAsync({
-        id,
-        status: "Approved",
-        checkedBy: role,
+        id: mb.id,
+        status: to as any,
+        remarks: transitionRemarks?.trim() ? transitionRemarks.trim() : undefined,
       });
-      toast.success("e-MB measurement checked & approved! BOQ executed quantity updated.");
+      toast.success(
+        to === "Approved"
+          ? "e-MB measurement approved! BOQ executed quantity updated."
+          : `e-MB ${mb.mbNo} moved to ${to}.`
+      );
+      setReturnEntry(null);
+      setReturnRemarks("");
       refetch();
     } catch (err: any) {
-      toast.error(err.message || "Approval failed");
+      toast.error(err.message || "e-MB action failed");
     }
   };
 
@@ -174,7 +191,6 @@ export default function EmbPage() {
     setEditDepth(String(mb.depth || "0"));
     setEditCalcQty(String(mb.calculatedQuantity || "0"));
     setEditRate(String(mb.rate || "0"));
-    setEditStatus(mb.status || "Draft");
     setEditRemarks(mb.remarks || "");
   }
 
@@ -199,7 +215,6 @@ export default function EmbPage() {
         depth: editDepth,
         calculatedQuantity: editCalcQty,
         rate: editRate,
-        status: editStatus as any,
         remarks: editRemarks || undefined,
       });
       toast.success(`e-MB ${editingEntry.mbNo} updated!`);
@@ -409,27 +424,59 @@ export default function EmbPage() {
                         >
                           {mb.status}
                         </span>
+                        {mb.submittedBy && (
+                          <span className="block text-[9px] text-slate-400 mt-1 max-w-[150px] truncate" title={`Submitted by ${mb.submittedBy}`}>
+                            By: {mb.submittedBy}
+                          </span>
+                        )}
+                        {mb.checkedBy && (
+                          <span className="block text-[9px] text-slate-400 max-w-[150px] truncate" title={`Checked by ${mb.checkedBy}`}>
+                            Checked: {mb.checkedBy}
+                          </span>
+                        )}
                       </td>
                       <td className="p-3 text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            onClick={() => openEditEntry(mb)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold transition"
-                            title="Edit measurement"
-                          >
-                            ✏️ Edit
-                          </button>
-                          {mb.status !== "Approved" && (role === "admin" || role === "qs_billing_engineer" || role === "project_manager") ? (
+                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          {(isAdmin || mb.status === "Draft" || mb.status === "Rejected") && (
                             <button
-                              onClick={() => handleApprove(mb.id)}
-                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold text-[10px] inline-flex items-center gap-1 shadow"
+                              onClick={() => openEditEntry(mb)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold transition"
+                              title="Edit measurement"
                             >
-                              <CheckSquare className="w-3 h-3" />
-                              <span>Approve</span>
+                              ✏️ Edit
                             </button>
-                          ) : (
-                            <span className="text-[10px] text-slate-400 italic">Checked</span>
                           )}
+                          {(isAdmin ? mb.status !== "Submitted" : mb.status === "Draft") && (
+                            <button onClick={() => handleTransition(mb, "Submitted")} className="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded font-bold text-[10px] shadow">Submit</button>
+                          )}
+                          {(isAdmin ? mb.status !== "Checked" : mb.status === "Submitted") && (
+                            <button onClick={() => handleTransition(mb, "Checked")} className="px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-bold text-[10px] shadow">Check</button>
+                          )}
+                          {(isAdmin ? mb.status !== "Approved" : mb.status === "Checked") && (
+                            <button onClick={() => handleTransition(mb, "Approved")} className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold text-[10px] inline-flex items-center gap-1 shadow">
+                              <CheckSquare className="w-3 h-3" /><span>Approve</span>
+                            </button>
+                          )}
+                          {(isAdmin
+                            ? ["Submitted", "Checked", "Approved"].includes(mb.status)
+                            : ["Submitted", "Checked"].includes(mb.status)) && (
+                            <button
+                              onClick={() => { setReturnEntry(mb); setReturnRemarks(""); }}
+                              className="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded font-bold text-[10px]"
+                            >
+                              Return
+                            </button>
+                          )}
+                          {!isAdmin && mb.status === "Rejected" && (
+                            <button onClick={() => handleTransition(mb, "Draft")} className="px-2 py-1 bg-slate-600 hover:bg-slate-700 text-white rounded font-bold text-[10px] shadow">Reopen</button>
+                          )}
+                          <button
+                            onClick={() => setHistoryEntry(mb)}
+                            className="px-2 py-1 bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200 rounded font-bold text-[10px]"
+                            title="View audit history"
+                          >
+                            History
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -603,6 +650,14 @@ export default function EmbPage() {
                   Cancel
                 </button>
                 <button
+                  type="button"
+                  disabled={createMbMutation.isPending}
+                  onClick={(e) => handleCreate(e as any, false)}
+                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 font-semibold disabled:opacity-50"
+                >
+                  Save as Draft
+                </button>
+                <button
                   type="submit"
                   disabled={createMbMutation.isPending}
                   className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold shadow disabled:opacity-50"
@@ -691,18 +746,11 @@ export default function EmbPage() {
                   />
                 </div>
                 <div>
-                  <label className="font-bold text-slate-700">Status</label>
-                  <select
-                    value={editStatus}
-                    onChange={(e) => setEditStatus(e.target.value)}
-                    className="mt-1 w-full p-2.5 border border-slate-200 rounded-lg bg-slate-50 font-semibold"
-                  >
-                    <option value="Draft">Draft</option>
-                    <option value="Submitted">Submitted</option>
-                    <option value="Checked">Checked</option>
-                    <option value="Approved">Approved</option>
-                    <option value="Rejected">Rejected</option>
-                  </select>
+                  <label className="font-bold text-slate-700">Status (workflow)</label>
+                  <div className="mt-1 w-full p-2.5 border border-slate-200 rounded-lg bg-slate-100 font-bold text-slate-700">
+                    {editingEntry.status}
+                  </div>
+                  <p className="text-[10px] text-slate-400 mt-1">Stage changes happen from the Submit / Check / Approve / Return buttons, not here.</p>
                 </div>
               </div>
               <div>
@@ -730,6 +778,73 @@ export default function EmbPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Return e-MB entry */}
+      {returnEntry && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 space-y-4">
+            <h2 className="text-lg font-bold text-slate-900">Return e-MB {returnEntry.mbNo}</h2>
+            <p className="text-xs text-slate-500">
+              The entry goes back to Draft for correction.
+              {isAdmin ? " Remarks are optional for Admin/GM." : " Remarks are mandatory."}
+            </p>
+            <textarea
+              rows={3}
+              value={returnRemarks}
+              onChange={(e) => setReturnRemarks(e.target.value)}
+              placeholder="Reason for return (e.g. chainage / quantity correction needed)"
+              className="w-full p-2.5 border border-slate-200 rounded-lg bg-slate-50 text-xs"
+            />
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setReturnEntry(null)} className="px-4 py-2 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 font-semibold text-xs">Cancel</button>
+              <button
+                onClick={() => {
+                  if (!isAdmin && !returnRemarks.trim()) { toast.error("Remarks are mandatory when returning an e-MB entry."); return; }
+                  handleTransition(returnEntry, "Draft", returnRemarks);
+                }}
+                className="px-5 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold shadow text-xs"
+              >
+                Return to Draft
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: e-MB audit history */}
+      {historyEntry && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-4 my-8">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h2 className="text-lg font-bold text-slate-900">History — {historyEntry.mbNo}</h2>
+              <button onClick={() => setHistoryEntry(null)} className="text-slate-400 hover:text-slate-600 text-sm font-bold">✕</button>
+            </div>
+            {historyLoading ? (
+              <p className="text-xs text-slate-400">Loading history...</p>
+            ) : !historyRows?.length ? (
+              <p className="text-xs text-slate-400">No audit history recorded yet for this entry (entries created before the audit trail have none).</p>
+            ) : (
+              <div className="space-y-2 max-h-[55vh] overflow-auto">
+                {historyRows.map((h: any) => (
+                  <div key={h.id} className="border border-slate-100 rounded-lg p-3 text-xs bg-slate-50">
+                    <div className="flex justify-between gap-2">
+                      <span className="font-bold text-slate-800 capitalize">{h.action}</span>
+                      <span className="text-slate-400">{new Date(h.createdAt).toLocaleString("en-IN")}</span>
+                    </div>
+                    <div className="text-slate-600 mt-1">
+                      {h.oldStatus ? `${h.oldStatus} → ` : ""}{h.newStatus || ""}
+                      {h.oldQuantity !== h.newQuantity && h.newQuantity ? ` • Qty ${h.oldQuantity ?? "—"} → ${h.newQuantity}` : ""}
+                      {h.oldRate !== h.newRate && h.newRate ? ` • Rate ₹${h.oldRate ?? "—"} → ₹${h.newRate}` : ""}
+                    </div>
+                    <div className="text-slate-400 mt-0.5">By {h.actor}</div>
+                    {h.remarks && <div className="text-slate-600 mt-0.5">Remarks: {h.remarks}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

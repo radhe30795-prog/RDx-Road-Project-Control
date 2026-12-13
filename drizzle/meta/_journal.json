@@ -225,6 +225,13 @@
       "when": 1791340000000,
       "tag": "0031_structure_completed_qty",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "5",
+      "when": 1797138000000,
+      "tag": "0032_measurement_audit_log",
+      "breakpoints": true
     }
   ]
 }
