@@ -115,6 +115,7 @@ function AppLayoutInner({ children }: { children: React.ReactNode }) {
     { href: "/subcontractors", label: "Subcontractors & Work Orders", icon: Briefcase, highlight: true },
     { href: "/machinery", label: "Plant & Machinery Logbook", icon: Truck },
     { href: "/signoffs", label: "Digital Sign-off & Approvals", icon: FileCheck2 },
+    { href: "/road-work-report", label: "Road-wise Work Report", icon: FileText, highlight: true },
     { href: "/reports", label: "Reports & PDF Export", icon: FileText, highlight: true },
     { href: "/billing", label: "Billing & QS Control", icon: Receipt, badge: stats?.submittedBills ? `${stats.submittedBills} Sub` : undefined, badgeColor: "bg-emerald-500" },
     { href: "/rate-analysis", label: "Rate Analysis (QS)", icon: Calculator, highlight: true },

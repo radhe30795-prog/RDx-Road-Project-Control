@@ -25,6 +25,7 @@ import SubcontractorPage from "./pages/SubcontractorPage";
 import MachineryPage from "./pages/MachineryPage";
 import SignoffPage from "./pages/SignoffPage";
 import ReportsPage from "./pages/ReportsPage";
+import RoadWorkReportPage from "./pages/RoadWorkReportPage";
 import BillingPage from "./pages/BillingPage";
 import RateAnalysisPage from "./pages/RateAnalysisPage";
 import BbsPage from "./pages/BbsPage";
@@ -105,6 +106,7 @@ function Router() {
         <GuardedRoute path="/subcontractors" component={SubcontractorPage} />
         <GuardedRoute path="/machinery" component={MachineryPage} />
         <GuardedRoute path="/signoffs" component={SignoffPage} />
+        <GuardedRoute path="/road-work-report" component={RoadWorkReportPage} />
         <GuardedRoute path="/reports" component={ReportsPage} />
         <GuardedRoute path="/billing" component={BillingPage} />
         <GuardedRoute path="/rate-analysis" component={RateAnalysisPage} />

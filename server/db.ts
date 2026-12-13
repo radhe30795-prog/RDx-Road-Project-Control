@@ -57,6 +57,7 @@ import {
   type EmbActor,
   type EmbStatus,
 } from "../shared/embWorkflow";
+import { buildRoadWorkReport } from "../shared/roadWorkReport";
 import {
   abstractQuantities,
   deviationCalc,
@@ -3095,6 +3096,51 @@ export async function getRoadStructuresSummary() {
     totalStructures: allStructures.length,
     byType,
   };
+}
+
+/**
+ * Road-wise Work Report (read-only): pavement + culverts + drain +
+ * retaining/toe wall, total/completed/balance per road.
+ * Executed quantity = opening balance + Approved e-MB, same basis as
+ * the BOQ page and RA abstract.
+ */
+export async function getRoadWorkReport(projectId?: number) {
+  const db = await getDb();
+  if (!db) return buildRoadWorkReport([], [], []);
+  const roadRows = projectId
+    ? await db.select().from(roads).where(eq(roads.projectId, projectId)).orderBy(roads.id)
+    : await db.select().from(roads).orderBy(roads.id);
+  const boqRows = await db.select().from(boqItems);
+  const structureRows = await db.select().from(roadStructures)
+    .orderBy(roadStructures.roadId, roadStructures.chainageFrom);
+  const opening = await openingQtyByBoqItem(db, projectId);
+  const approved = await approvedQtyByBoqItem(db, projectId);
+  const num = (v: any) => parseFloat(String(v ?? 0)) || 0;
+  return buildRoadWorkReport(
+    roadRows.map((r: any) => ({
+      id: r.id, roadCode: r.roadId, roadName: r.roadName,
+      roadLengthKm: num(r.roadLengthKm),
+    })),
+    boqRows
+      .filter((b: any) => !projectId || b.projectId === projectId)
+      .map((b: any) => ({
+        id: b.id, roadId: b.roadId, itemCode: b.itemCode, chapter: b.chapter,
+        description: b.description, unit: b.unit,
+        contractQty: num(b.revisedQuantity ?? b.contractQuantity),
+        rate: num(b.rate),
+        executedQty: (opening.get(b.id) || 0) + (approved.get(b.id) || 0),
+      })),
+    structureRows
+      .filter((s: any) => !projectId || s.projectId === projectId)
+      .map((s: any) => ({
+        id: s.id, roadId: s.roadId, structureType: s.structureType,
+        chainageFrom: s.chainageFrom, chainageTo: s.chainageTo,
+        locationDescription: s.locationDescription,
+        count: num(s.count), length: s.length === null ? null : num(s.length),
+        quantity: num(s.quantity), completedQuantity: num(s.completedQuantity),
+        unit: s.unit, status: s.status,
+      })),
+  );
 }
 
 export async function createRoadStructure(data: InsertRoadStructure) {

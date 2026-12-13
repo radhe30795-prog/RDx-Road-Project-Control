@@ -1744,6 +1744,13 @@ export const appRouter = router({
     }),
   }),
 
+  // ROAD-WISE WORK REPORT (read-only, one simple page)
+  reports: router({
+    roadWork: protectedProcedure
+      .input(z.object({ projectId: z.number().optional() }).nullish())
+      .query(async ({ input }) => db.getRoadWorkReport(input?.projectId)),
+  }),
+
   // 11. ROAD STRUCTURES / CD & PROTECTION REGISTER ROUTER
   structures: router({
     list: publicProcedure
