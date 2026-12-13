@@ -66,6 +66,10 @@ import {
   OMMAS_STATUSES,
   type OmmasStatus,
 } from "../shared/embPhase2";
+import {
+  matchOpeningImport,
+  type OpeningImportRow,
+} from "../shared/embOpeningImport";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -1149,6 +1153,111 @@ export async function deleteOpeningBalance(id: number, actor: EmbActor) {
   });
   await db.delete(embOpeningBalances).where(eq(embOpeningBalances.id, id));
   return { success: true };
+}
+
+/**
+ * Bulk opening-balance import from Excel (Phase 2.1). Admin/GM only -
+ * this writes production billing data. The client sends the raw parsed
+ * rows (road code + SOR + rate); matching is re-done here against the
+ * database, never trusting client-supplied BOQ ids. Mode "replace"
+ * upserts matched items (idempotent re-import); mode "skip" leaves items
+ * that already have an opening balance untouched. Every written row is
+ * recorded in emb_change_log with actor and source reference.
+ */
+export async function importOpeningBalances(
+  projectId: number,
+  rows: OpeningImportRow[],
+  mode: "replace" | "skip",
+  actor: EmbActor
+) {
+  const db = await getDb();
+  if (!db) throw new Error("Database not connected");
+  if (actor.role !== "admin") {
+    throw new Error("Only Admin/GM can bulk-import opening balances.");
+  }
+  const roadRows = await db.select().from(roads).where(eq(roads.projectId, projectId));
+  const boqRows = await db.select().from(boqItems).where(eq(boqItems.projectId, projectId));
+  const existingRows = await db.select().from(embOpeningBalances)
+    .where(eq(embOpeningBalances.projectId, projectId));
+
+  const preview = matchOpeningImport({
+    rows,
+    roads: roadRows,
+    boqItems: boqRows,
+    existingOpening: existingRows,
+  });
+
+  const label = actorLabel(actor);
+  let written = 0;
+  let updated = 0;
+  let skippedExisting = 0;
+  const writtenAmountParts: number[] = [];
+
+  for (const r of preview.rows) {
+    if (r.status !== "matched") continue;
+    if (mode === "skip" && r.existingOpeningQty > 0) {
+      skippedExisting += 1;
+      continue;
+    }
+    for (const part of r.parts) {
+      // Re-verify the BOQ item really belongs to this project + road.
+      const boq = boqRows.find((b: any) => b.id === part.boqItemId);
+      if (!boq || boq.projectId !== projectId || boq.roadId !== part.roadId) continue;
+      const existing = existingRows.find(
+        (e: any) => e.roadId === part.roadId && e.boqItemId === part.boqItemId
+      );
+      const sourceRef = r.row.sourceRef || "Excel opening-balance import";
+      if (existing) {
+        await db.update(embOpeningBalances).set({
+          openingQty: String(part.qty),
+          asOnDate: r.row.asOnDate || existing.asOnDate || null,
+          sourceRef,
+          enteredBy: label,
+          updatedAt: new Date(),
+        }).where(eq(embOpeningBalances.id, existing.id));
+        await logEmbChange({
+          entityType: "opening-balance", entityId: existing.id, projectId,
+          roadId: part.roadId, boqItemId: part.boqItemId, actor, action: "update",
+          oldQuantity: String(existing.openingQty), newQuantity: String(part.qty),
+          remarks: `Excel import (${mode}): ${sourceRef}`,
+        });
+        updated += 1;
+      } else {
+        const res = await db.insert(embOpeningBalances).values({
+          projectId, roadId: part.roadId, boqItemId: part.boqItemId,
+          openingQty: String(part.qty), asOnDate: r.row.asOnDate || null,
+          sourceRef, remarks: "Bulk Excel import", enteredBy: label,
+        });
+        const insertedId = Number((res as any)?.[0]?.insertId ?? (res as any)?.insertId ?? 0);
+        await logEmbChange({
+          entityType: "opening-balance", entityId: insertedId || null, projectId,
+          roadId: part.roadId, boqItemId: part.boqItemId, actor, action: "create",
+          oldQuantity: null, newQuantity: String(part.qty),
+          remarks: `Excel import (${mode}): ${sourceRef}`,
+        });
+        written += 1;
+      }
+    }
+    writtenAmountParts.push(r.amount);
+  }
+
+  return {
+    mode,
+    summary: preview.summary,
+    created: written,
+    updated,
+    skippedExisting,
+    writtenAmount: parseFloat(writtenAmountParts.reduce((s, a) => s + a, 0).toFixed(2)),
+    unmatched: preview.rows
+      .filter((r) => r.status === "unmatched" || r.status === "rejected")
+      .map((r) => ({
+        rowNumber: r.row.rowNumber, roadCode: r.row.roadCode, sor: r.row.sor,
+        rate: r.row.rate, openingQty: r.row.openingQty, reason: r.reason || r.status,
+      })),
+    warnings: preview.rows
+      .filter((r) => r.warnings.length)
+      .map((r) => ({ rowNumber: r.row.rowNumber, sor: r.row.sor, warnings: r.warnings })),
+  };
 }
 
 export async function getDeviationOverview(projectId: number) {

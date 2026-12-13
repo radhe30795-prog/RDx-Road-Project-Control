@@ -880,6 +880,24 @@ export const appRouter = router({
     deleteOpeningBalance: roleProcedure(["admin"])
       .input(z.object({ id: z.number() }))
       .mutation(async ({ input, ctx }) => db.deleteOpeningBalance(input.id, ctx.user)),
+    // Phase 2.1: bulk Excel import of opening balances. Admin/GM only;
+    // client previews with the shared matcher, server re-matches raw rows.
+    importOpeningBalances: roleProcedure(["admin"])
+      .input(z.object({
+        projectId: z.number(),
+        mode: z.enum(["replace", "skip"]).default("replace"),
+        rows: z.array(z.object({
+          rowNumber: z.number(),
+          roadCode: z.string().min(1).max(80),
+          sor: z.string().min(1).max(60),
+          rate: z.number(),
+          openingQty: z.number(),
+          asOnDate: z.string().max(20).optional(),
+          sourceRef: z.string().max(255).optional(),
+        })).max(2000),
+      }))
+      .mutation(async ({ input, ctx }) =>
+        db.importOpeningBalances(input.projectId, input.rows, input.mode, ctx.user)),
     deviationOverview: roleProcedure(COMMERCIAL_ROLES)
       .input(z.object({ projectId: z.number() }))
       .query(async ({ input }) => db.getDeviationOverview(input.projectId)),

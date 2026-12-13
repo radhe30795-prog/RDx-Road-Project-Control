@@ -1,9 +1,15 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { toast } from "sonner";
-import { AlertTriangle, Download, FileSpreadsheet } from "lucide-react";
+import { AlertTriangle, Download, FileSpreadsheet, Upload } from "lucide-react";
 import { trpc } from "../lib/trpc";
 import { OMMAS_STATUSES, sorFromItemCode } from "../../../shared/embPhase2";
+import {
+  matchOpeningImport,
+  parseOpeningImportRows,
+  type OpeningImportPreview,
+  type OpeningImportRow,
+} from "../../../shared/embOpeningImport";
 
 /**
  * OMMAS-level e-MB Phase 2 sections (2026-12-13): Opening Balance,
@@ -56,6 +62,92 @@ export default function EmbPhase2Sections(props: {
   );
 
   const saveOpening = trpc.measurements.saveOpeningBalance.useMutation();
+  const importOpening = trpc.measurements.importOpeningBalances.useMutation();
+
+  // ---------- Opening balance bulk Excel import (Admin/GM only) ----------
+  const importFileRef = useRef<HTMLInputElement>(null);
+  const [importFileName, setImportFileName] = useState("");
+  const [importRows, setImportRows] = useState<OpeningImportRow[]>([]);
+  const [importPreview, setImportPreview] = useState<OpeningImportPreview | null>(null);
+  const [importParseErrors, setImportParseErrors] = useState<string[]>([]);
+  const [importMode, setImportMode] = useState<"replace" | "skip">("replace");
+  const [importResult, setImportResult] = useState<any | null>(null);
+
+  const downloadOpeningTemplate = () => {
+    const rows = [
+      ["RoadCode", "SOR", "Rate", "OpeningQty", "AsOn", "SourceRef"],
+      ["EXAMPLE-L000", "1.1", 100, 10, "2026-01-01", "EXAMPLE row - delete before import"],
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws["!cols"] = [{ wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 40 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Import_Ready");
+    XLSX.writeFile(wb, "Opening_Balance_Import_Template.xlsx");
+  };
+
+  const handleOpeningImportFile = async (file?: File) => {
+    if (!file || !projectId) return;
+    setImportFileName(file.name);
+    setImportResult(null);
+    setImportPreview(null);
+    setImportParseErrors([]);
+    try {
+      const workbook = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: false });
+      const sheetName =
+        workbook.SheetNames.find((n) => n.trim().toLowerCase() === "import_ready") ||
+        workbook.SheetNames[0];
+      const sheetRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+        workbook.Sheets[sheetName], { defval: "", raw: false }
+      ).filter((row) => Object.values(row).some((v) => String(v ?? "").trim() !== ""));
+      const { rows, errors } = parseOpeningImportRows(sheetRows);
+      setImportRows(rows);
+      setImportParseErrors(errors.map((e) => `Row ${e.rowNumber}: ${e.message}`));
+      if (!rows.length) {
+        toast.error("No opening-balance rows found. Use sheet Import_Ready with RoadCode, SOR, Rate, OpeningQty columns.");
+        return;
+      }
+      const preview = matchOpeningImport({
+        rows,
+        roads: (roads || []).map((r: any) => ({
+          id: r.id, roadId: r.roadId, roadName: r.roadName, projectId: r.projectId ?? projectId,
+        })),
+        boqItems: (boqData || []).map(({ boq }: any) => boq),
+        existingOpening: (openingRows || []).map((r: any) => ({
+          roadId: r.opening.roadId, boqItemId: r.opening.boqItemId, openingQty: r.opening.openingQty,
+        })),
+      });
+      setImportPreview(preview);
+    } catch (err: any) {
+      toast.error(err.message || "Could not read this Excel file.");
+    }
+  };
+
+  const handleConfirmOpeningImport = async () => {
+    if (!projectId || !importPreview) return;
+    const s = importPreview.summary;
+    if (!window.confirm(
+      `Import opening balances?\nMatched: ${s.matched} items, amount ₹${fmt(importMode === "replace" ? s.amountToWriteReplace : s.amountToWriteSkip, 2)}\n` +
+      `Mode: ${importMode === "replace" ? "Replace existing opening for matched items" : "Skip items that already have an opening balance"}\n` +
+      `Unmatched/rejected rows will NOT be imported.`
+    )) return;
+    try {
+      const res: any = await importOpening.mutateAsync({
+        projectId, mode: importMode, rows: importRows,
+      });
+      setImportResult(res);
+      toast.success(
+        `Opening balance import done: ${res.created} created, ${res.updated} updated` +
+        (res.skippedExisting ? `, ${res.skippedExisting} skipped (existing)` : "") +
+        (res.unmatched?.length ? `, ${res.unmatched.length} unmatched` : "") + "."
+      );
+      setImportPreview(null);
+      setImportRows([]);
+      refetchOpening(); refetchDeviation();
+      utils.measurements.list.invalidate();
+    } catch (err: any) {
+      toast.error(err.message || "Opening balance import failed");
+    }
+  };
   const deleteOpening = trpc.measurements.deleteOpeningBalance.useMutation();
   const saveDeviation = trpc.measurements.saveDeviation.useMutation();
   const bulkOmmas = trpc.measurements.bulkUpdateOmmas.useMutation();
@@ -248,6 +340,111 @@ export default function EmbPhase2Sections(props: {
               Previous quantity in every RA abstract will double.
             </span>
           </div>
+
+          {isAdmin && (
+            <div className="border border-slate-200 rounded-lg p-3 space-y-3 bg-slate-50">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-slate-800">Import Opening Balance (Excel)</span>
+                <span className="text-[10px] text-slate-500">
+                  Sheet <strong>Import_Ready</strong>: RoadCode, SOR, Rate, OpeningQty, AsOn, SourceRef.
+                  Matching by Road + SOR + Rate. Preview first — nothing is written until you confirm.
+                </span>
+                <span className="ml-auto flex gap-2">
+                  <button onClick={downloadOpeningTemplate} className={`${btnSmall} bg-white text-slate-700 border-slate-300 inline-flex items-center gap-1`}>
+                    <Download className="w-3 h-3" /> Template
+                  </button>
+                  <input ref={importFileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden"
+                    onChange={(e) => handleOpeningImportFile(e.target.files?.[0])} />
+                  <button onClick={() => importFileRef.current?.click()} className={`${btnSmall} bg-slate-900 text-white border-slate-900 inline-flex items-center gap-1`}>
+                    <Upload className="w-3 h-3" /> {importFileName || "Choose Excel File"}
+                  </button>
+                </span>
+              </div>
+
+              {importParseErrors.length > 0 && (
+                <div className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded p-2">
+                  {importParseErrors.slice(0, 10).map((e, i) => <div key={i}>{e}</div>)}
+                  {importParseErrors.length > 10 && <div>…and {importParseErrors.length - 10} more</div>}
+                </div>
+              )}
+
+              {importPreview && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                    <span className="px-2 py-1 rounded bg-emerald-100 text-emerald-800">Matched: {importPreview.summary.matched}</span>
+                    <span className="px-2 py-1 rounded bg-red-100 text-red-800">Unmatched: {importPreview.summary.unmatched}</span>
+                    <span className="px-2 py-1 rounded bg-red-100 text-red-800">Rejected: {importPreview.summary.rejected}</span>
+                    <span className="px-2 py-1 rounded bg-slate-200 text-slate-700">Zero skipped: {importPreview.summary.skippedZero}</span>
+                    <span className="px-2 py-1 rounded bg-amber-100 text-amber-800">Already has opening: {importPreview.summary.withExistingOpening}</span>
+                    <span className="px-2 py-1 rounded bg-blue-100 text-blue-800">
+                      Total opening amount: ₹{fmt(importPreview.summary.totalOpeningAmount, 2)}
+                    </span>
+                  </div>
+                  <div className="overflow-auto max-h-72 border border-slate-200 rounded bg-white">
+                    <table className="w-full text-left text-[11px] min-w-[820px]">
+                      <thead className="bg-slate-900 text-white uppercase tracking-wider text-[9px] sticky top-0">
+                        <tr>
+                          <th className="p-2">Row</th><th className="p-2">Road</th><th className="p-2">SOR + Rate</th>
+                          <th className="p-2 text-right">Opening Qty</th><th className="p-2 text-right">Amount ₹</th>
+                          <th className="p-2 text-right">Existing Opening</th><th className="p-2">Status / Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {importPreview.rows.map((r) => (
+                          <tr key={r.row.rowNumber} className={r.status === "matched" ? "" : "bg-red-50/60"}>
+                            <td className="p-2">{r.row.rowNumber}</td>
+                            <td className="p-2 font-semibold">{r.roadCodeMatched || r.row.roadCode}</td>
+                            <td className="p-2 font-mono">SOR {r.row.sor} @ ₹{fmt(r.row.rate, 2)}{r.unit ? `/${r.unit}` : ""}
+                              {r.description && <span className="block text-[9px] text-slate-400 font-sans truncate max-w-[200px]">{r.description}</span>}</td>
+                            <td className="p-2 text-right font-mono font-bold">{fmt(r.row.openingQty)}</td>
+                            <td className="p-2 text-right font-mono">{fmt(r.amount, 2)}</td>
+                            <td className={`p-2 text-right font-mono ${r.existingOpeningQty > 0 ? "text-amber-700 font-bold" : ""}`}>{fmt(r.existingOpeningQty)}</td>
+                            <td className="p-2">
+                              <span className={`font-bold ${r.status === "matched" ? "text-emerald-700" : "text-red-700"}`}>{r.status}</span>
+                              {r.reason && <span className="block text-[10px] text-red-600">{r.reason}</span>}
+                              {r.warnings.map((w, i) => (
+                                <span key={i} className="block text-[10px] text-amber-700">⚠ {w}</span>
+                              ))}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <label className="flex items-center gap-1.5 font-semibold text-slate-700">
+                      <input type="radio" checked={importMode === "replace"} onChange={() => setImportMode("replace")} />
+                      Replace existing opening for matched items (re-import safe)
+                    </label>
+                    <label className="flex items-center gap-1.5 font-semibold text-slate-700">
+                      <input type="radio" checked={importMode === "skip"} onChange={() => setImportMode("skip")} />
+                      Skip items that already have an opening balance
+                    </label>
+                    <span className="font-bold text-slate-800">
+                      Will write: ₹{fmt(importMode === "replace" ? importPreview.summary.amountToWriteReplace : importPreview.summary.amountToWriteSkip, 2)}
+                    </span>
+                    <button onClick={handleConfirmOpeningImport}
+                      disabled={importOpening.isPending || importPreview.summary.matched === 0}
+                      className={`${btnPrimary} ml-auto`}>
+                      {importOpening.isPending ? "Importing…" : `Confirm Import (${importPreview.summary.matched} items)`}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {importResult && (
+                <div className="text-[11px] bg-emerald-50 border border-emerald-200 rounded p-2 text-emerald-800">
+                  Import complete ({importResult.mode}): {importResult.created} created, {importResult.updated} updated,
+                  {" "}{importResult.skippedExisting} skipped, amount ₹{fmt(importResult.writtenAmount, 2)}.
+                  {importResult.unmatched?.length > 0 && (
+                    <span className="block text-red-700 mt-1">
+                      Unmatched rows not imported: {importResult.unmatched.map((u: any) => `row ${u.rowNumber} (${u.roadCode} SOR ${u.sor})`).join(", ")}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div>
