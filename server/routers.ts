@@ -864,6 +864,59 @@ export const appRouter = router({
       .query(async ({ input }) => {
         return db.getMeasurementHistory(input.id);
       }),
+    // Phase 2: opening balance (paper MB), deviation, OMMAS reconciliation.
+    // OMMAS values are typed from department printouts (no OMMAS login).
+    openingBalances: roleProcedure(COMMERCIAL_ROLES)
+      .input(z.object({ projectId: z.number() }))
+      .query(async ({ input }) => db.getOpeningBalances(input.projectId)),
+    saveOpeningBalance: roleProcedure(COMMERCIAL_ROLES)
+      .input(z.object({
+        id: z.number().optional(), projectId: z.number(), roadId: z.number(),
+        boqItemId: z.number(), openingQty: z.string(),
+        asOnDate: z.string().optional(), sourceRef: z.string().optional(),
+        remarks: z.string().optional(),
+      }))
+      .mutation(async ({ input, ctx }) => db.saveOpeningBalance(input, ctx.user)),
+    deleteOpeningBalance: roleProcedure(["admin"])
+      .input(z.object({ id: z.number() }))
+      .mutation(async ({ input, ctx }) => db.deleteOpeningBalance(input.id, ctx.user)),
+    deviationOverview: roleProcedure(COMMERCIAL_ROLES)
+      .input(z.object({ projectId: z.number() }))
+      .query(async ({ input }) => db.getDeviationOverview(input.projectId)),
+    saveDeviation: roleProcedure(COMMERCIAL_ROLES)
+      .input(z.object({
+        id: z.number().optional(), projectId: z.number(), roadId: z.number(),
+        boqItemId: z.number(), excessQtySnapshot: z.string().optional(),
+        sanctionedQty: z.string(), reason: z.string().optional(),
+        sanctionRef: z.string().optional(), sanctionDate: z.string().optional(),
+        status: z.enum(["Proposed", "Sanctioned", "Rejected"]),
+        remarks: z.string().optional(),
+      }))
+      .mutation(async ({ input, ctx }) => db.saveDeviation(input, ctx.user)),
+    ommasReconciliation: roleProcedure(COMMERCIAL_ROLES)
+      .input(z.object({ projectId: z.number() }))
+      .query(async ({ input }) => db.getOmmasReconciliation(input.projectId)),
+    updateOmmas: roleProcedure(COMMERCIAL_ROLES)
+      .input(z.object({
+        id: z.number(), ommasRef: z.string().nullable().optional(),
+        ommasStatus: z.enum(["Not Entered", "Entered", "Checked", "Approved", "Billed", "Paid", "Returned"]).optional(),
+        ommasQty: z.string().nullable().optional(), ommasRemarks: z.string().nullable().optional(),
+        ommasSourceRef: z.string().nullable().optional(), ommasPrintDate: z.string().nullable().optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const { id, ...data } = input;
+        return db.updateOmmasReconciliation(id, data, ctx.user);
+      }),
+    bulkUpdateOmmas: roleProcedure(COMMERCIAL_ROLES)
+      .input(z.object({
+        items: z.array(z.object({
+          id: z.number(), ommasRef: z.string().nullable().optional(),
+          ommasStatus: z.enum(["Not Entered", "Entered", "Checked", "Approved", "Billed", "Paid", "Returned"]).optional(),
+          ommasQty: z.string().nullable().optional(), ommasRemarks: z.string().nullable().optional(),
+          ommasSourceRef: z.string().nullable().optional(), ommasPrintDate: z.string().nullable().optional(),
+        })).max(500),
+      }))
+      .mutation(async ({ input, ctx }) => db.bulkUpdateOmmasReconciliation(input.items, ctx.user)),
     // DISABLED: Temporary cleanup was for bad 105-row import. Now disabled to protect correct data.
     // The 126-item correct import uses RA-01-* and RA-02-* mbNo patterns.
     cleanupWrongRa01: roleProcedure(["admin"])

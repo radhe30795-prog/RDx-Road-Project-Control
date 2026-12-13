@@ -10,6 +10,7 @@ import {
   grnEntries, InsertGrnEntry,
   materialIssues, InsertMaterialIssue,
   measurementEntries, InsertMeasurementEntry, measurementAuditLog,
+  embOpeningBalances, embDeviations, embChangeLog,
   materialVariances, InsertMaterialVariance,
   raBillLines, InsertRaBillLine,
   subcontractors, InsertSubcontractor,
@@ -56,6 +57,15 @@ import {
   type EmbActor,
   type EmbStatus,
 } from "../shared/embWorkflow";
+import {
+  abstractQuantities,
+  deviationCalc,
+  reconciliationCalc,
+  sorFromItemCode,
+  validateDeviationApprove,
+  OMMAS_STATUSES,
+  type OmmasStatus,
+} from "../shared/embPhase2";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -994,6 +1004,354 @@ export async function getMeasurementHistory(measurementEntryId: number) {
     .orderBy(desc(measurementAuditLog.id));
 }
 
+// ----------------- e-MB PHASE 2: OPENING / DEVIATION / OMMAS -----------------
+// User has NO OMMAS login: OMMAS values are typed in from department
+// (PIU) printouts/PDFs. Nothing here syncs with OMMAS; source ref + print
+// date keep every manual entry traceable to the print it came from.
+
+async function logEmbChange(row: {
+  entityType: string; entityId?: number | null; projectId?: number | null;
+  roadId?: number | null; boqItemId?: number | null; actor: EmbActor;
+  action: string; oldQuantity?: string | null; newQuantity?: string | null;
+  remarks?: string | null;
+}) {
+  try {
+    const db = await getDb();
+    if (!db) return;
+    await db.insert(embChangeLog).values({
+      entityType: row.entityType, entityId: row.entityId ?? null,
+      projectId: row.projectId ?? null, roadId: row.roadId ?? null,
+      boqItemId: row.boqItemId ?? null, actor: actorLabel(row.actor),
+      actorRole: row.actor.role, action: row.action,
+      oldQuantity: row.oldQuantity ?? null, newQuantity: row.newQuantity ?? null,
+      remarks: row.remarks ?? null,
+    });
+  } catch (err) {
+    console.warn("[e-MB change log] could not write row", err);
+  }
+}
+
+/** Approved e-MB qty per BOQ item (project-wide), for overlap/deviation checks. */
+async function approvedQtyByBoqItem(db: any, projectId?: number): Promise<Map<number, number>> {
+  const rows = await db.select().from(measurementEntries)
+    .where(eq(measurementEntries.status, "Approved"));
+  const map = new Map<number, number>();
+  for (const r of rows) {
+    if (projectId && r.projectId !== projectId) continue;
+    map.set(r.boqItemId, (map.get(r.boqItemId) || 0) + parseFloat(String(r.calculatedQuantity || 0)));
+  }
+  return map;
+}
+
+async function openingQtyByBoqItem(db: any, projectId: number): Promise<Map<number, number>> {
+  const map = new Map<number, number>();
+  try {
+    const rows = await db.select().from(embOpeningBalances)
+      .where(eq(embOpeningBalances.projectId, projectId));
+    for (const r of rows) map.set(r.boqItemId, parseFloat(String(r.openingQty || 0)));
+  } catch (err) {
+    // Pre-migration safety: no opening table yet = zero opening, export unchanged.
+    console.warn("[e-MB opening] table unavailable, treating opening as zero", err);
+  }
+  return map;
+}
+
+async function sanctionedQtyByBoqItem(db: any, projectId: number): Promise<Map<number, number>> {
+  const map = new Map<number, number>();
+  try {
+    const rows = await db.select().from(embDeviations)
+      .where(and(eq(embDeviations.projectId, projectId), eq(embDeviations.status, "Sanctioned")));
+    for (const r of rows) {
+      map.set(r.boqItemId, (map.get(r.boqItemId) || 0) + parseFloat(String(r.sanctionedQty || 0)));
+    }
+  } catch (err) {
+    console.warn("[e-MB deviation] table unavailable, treating sanctioned as zero", err);
+  }
+  return map;
+}
+
+export async function getOpeningBalances(projectId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  const rows = await db.select({
+    opening: embOpeningBalances, road: roads, boq: boqItems,
+  }).from(embOpeningBalances)
+    .leftJoin(roads, eq(embOpeningBalances.roadId, roads.id))
+    .leftJoin(boqItems, eq(embOpeningBalances.boqItemId, boqItems.id))
+    .where(eq(embOpeningBalances.projectId, projectId))
+    .orderBy(embOpeningBalances.roadId, embOpeningBalances.id);
+  const approved = await approvedQtyByBoqItem(db, projectId);
+  return rows.map((r: any) => ({
+    ...r,
+    sor: sorFromItemCode(r.boq?.itemCode),
+    // Shown beside the opening qty so double-count overlap is visible.
+    approvedEmbQty: parseFloat((approved.get(r.opening.boqItemId) || 0).toFixed(3)),
+  }));
+}
+
+export async function saveOpeningBalance(data: {
+  id?: number; projectId: number; roadId: number; boqItemId: number;
+  openingQty: string; asOnDate?: string; sourceRef?: string; remarks?: string;
+}, actor: EmbActor) {
+  const db = await getDb();
+  if (!db) throw new Error("Database not connected");
+  const qty = parseFloat(String(data.openingQty));
+  if (isNaN(qty) || qty < 0) throw new Error("Opening quantity cannot be negative.");
+  const existing = await db.select().from(embOpeningBalances).where(and(
+    eq(embOpeningBalances.projectId, data.projectId),
+    eq(embOpeningBalances.roadId, data.roadId),
+    eq(embOpeningBalances.boqItemId, data.boqItemId),
+  )).limit(1);
+  const label = actorLabel(actor);
+  if (existing.length) {
+    const old = existing[0];
+    await db.update(embOpeningBalances).set({
+      openingQty: String(qty), asOnDate: data.asOnDate || null,
+      sourceRef: data.sourceRef || null, remarks: data.remarks || null,
+      enteredBy: label, updatedAt: new Date(),
+    }).where(eq(embOpeningBalances.id, old.id));
+    await logEmbChange({
+      entityType: "opening-balance", entityId: old.id, projectId: data.projectId,
+      roadId: data.roadId, boqItemId: data.boqItemId, actor, action: "update",
+      oldQuantity: String(old.openingQty), newQuantity: String(qty),
+      remarks: data.sourceRef || data.remarks || null,
+    });
+    return { id: old.id, updated: true };
+  }
+  const res = await db.insert(embOpeningBalances).values({
+    projectId: data.projectId, roadId: data.roadId, boqItemId: data.boqItemId,
+    openingQty: String(qty), asOnDate: data.asOnDate || null,
+    sourceRef: data.sourceRef || null, remarks: data.remarks || null,
+    enteredBy: label,
+  });
+  const insertedId = Number((res as any)?.[0]?.insertId ?? (res as any)?.insertId ?? 0);
+  await logEmbChange({
+    entityType: "opening-balance", entityId: insertedId || null, projectId: data.projectId,
+    roadId: data.roadId, boqItemId: data.boqItemId, actor, action: "create",
+    oldQuantity: null, newQuantity: String(qty),
+    remarks: data.sourceRef || data.remarks || null,
+  });
+  return { id: insertedId, updated: false };
+}
+
+export async function deleteOpeningBalance(id: number, actor: EmbActor) {
+  const db = await getDb();
+  if (!db) throw new Error("Database not connected");
+  if (actor.role !== "admin") throw new Error("Only Admin/GM can delete an opening balance.");
+  const rows = await db.select().from(embOpeningBalances).where(eq(embOpeningBalances.id, id)).limit(1);
+  if (!rows.length) throw new Error("Opening balance not found");
+  const old = rows[0];
+  await logEmbChange({
+    entityType: "opening-balance", entityId: old.id, projectId: old.projectId,
+    roadId: old.roadId, boqItemId: old.boqItemId, actor, action: "delete",
+    oldQuantity: String(old.openingQty), newQuantity: null,
+    remarks: old.sourceRef || null,
+  });
+  await db.delete(embOpeningBalances).where(eq(embOpeningBalances.id, id));
+  return { success: true };
+}
+
+export async function getDeviationOverview(projectId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  const boqRows = await db.select({ boq: boqItems, road: roads }).from(boqItems)
+    .leftJoin(roads, eq(boqItems.roadId, roads.id))
+    .where(eq(boqItems.projectId, projectId));
+  const approved = await approvedQtyByBoqItem(db, projectId);
+  const opening = await openingQtyByBoqItem(db, projectId);
+  const sanctioned = await sanctionedQtyByBoqItem(db, projectId);
+  const devRows = await db.select().from(embDeviations)
+    .where(eq(embDeviations.projectId, projectId))
+    .orderBy(desc(embDeviations.id));
+  const devByItem = new Map<number, any[]>();
+  for (const d of devRows) {
+    if (!devByItem.has(d.boqItemId)) devByItem.set(d.boqItemId, []);
+    devByItem.get(d.boqItemId)!.push(d);
+  }
+  const out: any[] = [];
+  for (const { boq, road } of boqRows) {
+    const contractQty = parseFloat(String(boq.contractQuantity || 0));
+    const revisedQty = boq.revisedQuantity != null ? parseFloat(String(boq.revisedQuantity)) : null;
+    const agreementQty = revisedQty != null && revisedQty > 0 ? revisedQty : contractQty;
+    const openingQty = opening.get(boq.id) || 0;
+    const approvedQty = approved.get(boq.id) || 0;
+    const cumulativeQty = openingQty + approvedQty;
+    const calc = deviationCalc({
+      agreementQty, cumulativeQty, sanctionedQty: sanctioned.get(boq.id) || 0,
+    });
+    const records = devByItem.get(boq.id) || [];
+    if (!calc.isDeviation && records.length === 0) continue;
+    out.push({
+      boqItemId: boq.id, itemCode: boq.itemCode, sor: sorFromItemCode(boq.itemCode),
+      description: boq.description, chapter: boq.chapter, unit: boq.unit,
+      rate: parseFloat(String(boq.rate || 0)),
+      roadId: boq.roadId, roadCode: road?.roadId || "", roadName: road?.roadName || "",
+      contractQty, revisedQty, agreementQty,
+      openingQty: parseFloat(openingQty.toFixed(3)),
+      approvedQty: parseFloat(approvedQty.toFixed(3)),
+      cumulativeQty: calc.cumulativeQty, excessQty: calc.excessQty,
+      excessPercent: calc.excessPercent, sanctionedQty: calc.sanctionedQty,
+      allowedQty: calc.allowedQty, unsanctionedExcessQty: calc.unsanctionedExcessQty,
+      isCoveredBySanction: calc.isCoveredBySanction,
+      records,
+    });
+  }
+  out.sort((a, b) => b.unsanctionedExcessQty - a.unsanctionedExcessQty || b.excessQty - a.excessQty);
+  return out;
+}
+
+export async function saveDeviation(data: {
+  id?: number; projectId: number; roadId: number; boqItemId: number;
+  excessQtySnapshot?: string; sanctionedQty: string; reason?: string;
+  sanctionRef?: string; sanctionDate?: string;
+  status: "Proposed" | "Sanctioned" | "Rejected"; remarks?: string;
+}, actor: EmbActor) {
+  const db = await getDb();
+  if (!db) throw new Error("Database not connected");
+  const sanctionedQty = parseFloat(String(data.sanctionedQty || 0));
+  if (isNaN(sanctionedQty) || sanctionedQty < 0) throw new Error("Sanctioned quantity cannot be negative.");
+  const label = actorLabel(actor);
+  const values = {
+    projectId: data.projectId, roadId: data.roadId, boqItemId: data.boqItemId,
+    excessQtySnapshot: data.excessQtySnapshot ? String(parseFloat(data.excessQtySnapshot)) : null,
+    sanctionedQty: String(sanctionedQty), reason: data.reason || null,
+    sanctionRef: data.sanctionRef || null, sanctionDate: data.sanctionDate || null,
+    status: data.status, remarks: data.remarks || null, enteredBy: label,
+  };
+  if (data.id) {
+    const rows = await db.select().from(embDeviations).where(eq(embDeviations.id, data.id)).limit(1);
+    if (!rows.length) throw new Error("Deviation record not found");
+    await db.update(embDeviations).set({ ...values, updatedAt: new Date() })
+      .where(eq(embDeviations.id, data.id));
+    await logEmbChange({
+      entityType: "deviation", entityId: data.id, projectId: data.projectId,
+      roadId: data.roadId, boqItemId: data.boqItemId, actor, action: "update",
+      oldQuantity: String(rows[0].sanctionedQty), newQuantity: String(sanctionedQty),
+      remarks: `${data.status}${data.sanctionRef ? " • " + data.sanctionRef : ""}`,
+    });
+    return { id: data.id, updated: true };
+  }
+  const res = await db.insert(embDeviations).values(values);
+  const insertedId = Number((res as any)?.[0]?.insertId ?? (res as any)?.insertId ?? 0);
+  await logEmbChange({
+    entityType: "deviation", entityId: insertedId || null, projectId: data.projectId,
+    roadId: data.roadId, boqItemId: data.boqItemId, actor, action: "create",
+    oldQuantity: null, newQuantity: String(sanctionedQty),
+    remarks: `${data.status}${data.sanctionRef ? " • " + data.sanctionRef : ""}`,
+  });
+  return { id: insertedId, updated: false };
+}
+
+/**
+ * Update OMMAS reconciliation fields on one entry (typed from the
+ * department printout). Never touches measured qty / workflow status.
+ */
+export async function updateOmmasReconciliation(id: number, data: {
+  ommasRef?: string | null; ommasStatus?: OmmasStatus;
+  ommasQty?: string | null; ommasRemarks?: string | null;
+  ommasSourceRef?: string | null; ommasPrintDate?: string | null;
+}, actor: EmbActor) {
+  const db = await getDb();
+  if (!db) throw new Error("Database not connected");
+  const rows = await db.select().from(measurementEntries).where(eq(measurementEntries.id, id)).limit(1);
+  if (!rows.length) throw new Error("Measurement entry not found");
+  const current: any = rows[0];
+  if (data.ommasQty != null && data.ommasQty !== "" && parseFloat(String(data.ommasQty)) < 0) {
+    throw new Error("OMMAS quantity cannot be negative.");
+  }
+  const patch: any = { ommasUpdatedAt: new Date(), ommasUpdatedBy: actorLabel(actor) };
+  if (data.ommasRef !== undefined) patch.ommasRef = data.ommasRef || null;
+  if (data.ommasStatus !== undefined) patch.ommasStatus = data.ommasStatus;
+  if (data.ommasQty !== undefined) patch.ommasQty = data.ommasQty === null || data.ommasQty === "" ? null : String(parseFloat(String(data.ommasQty)));
+  if (data.ommasRemarks !== undefined) patch.ommasRemarks = data.ommasRemarks || null;
+  if (data.ommasSourceRef !== undefined) patch.ommasSourceRef = data.ommasSourceRef || null;
+  if (data.ommasPrintDate !== undefined) patch.ommasPrintDate = data.ommasPrintDate || null;
+  await db.update(measurementEntries).set(patch).where(eq(measurementEntries.id, id));
+  await logMeasurementAudit({
+    measurementEntryId: id, mbNo: current.mbNo, actor, action: "ommas-reconciliation",
+    oldStatus: current.ommasStatus || "Not Entered",
+    newStatus: patch.ommasStatus ?? current.ommasStatus ?? "Not Entered",
+    oldQuantity: current.ommasQty != null ? String(current.ommasQty) : null,
+    newQuantity: patch.ommasQty !== undefined ? patch.ommasQty : (current.ommasQty != null ? String(current.ommasQty) : null),
+    remarks: [
+      patch.ommasRef ?? current.ommasRef ? `OMMAS ref: ${patch.ommasRef ?? current.ommasRef}` : null,
+      patch.ommasSourceRef ?? current.ommasSourceRef ? `Source print: ${patch.ommasSourceRef ?? current.ommasSourceRef}` : null,
+      patch.ommasPrintDate ?? current.ommasPrintDate ? `Print date: ${patch.ommasPrintDate ?? current.ommasPrintDate}` : null,
+      data.ommasRemarks || null,
+    ].filter(Boolean).join(" • ") || "Entered from department printout",
+  });
+  return { success: true };
+}
+
+/** Bulk OMMAS entry from one department print: many entries, one save. */
+export async function bulkUpdateOmmasReconciliation(items: Array<{
+  id: number; ommasRef?: string | null; ommasStatus?: OmmasStatus;
+  ommasQty?: string | null; ommasRemarks?: string | null;
+  ommasSourceRef?: string | null; ommasPrintDate?: string | null;
+}>, actor: EmbActor) {
+  let updated = 0;
+  for (const item of items) {
+    const { id, ...data } = item;
+    await updateOmmasReconciliation(id, data, actor);
+    updated++;
+  }
+  return { success: true, updated };
+}
+
+export async function getOmmasReconciliation(projectId: number) {
+  const db = await getDb();
+  if (!db) return { rows: [], summary: {} as Record<string, number> };
+  const rows = await db.select({
+    entry: measurementEntries, road: roads, boq: boqItems,
+  }).from(measurementEntries)
+    .leftJoin(roads, eq(measurementEntries.roadId, roads.id))
+    .leftJoin(boqItems, eq(measurementEntries.boqItemId, boqItems.id))
+    .where(eq(measurementEntries.projectId, projectId))
+    .orderBy(measurementEntries.roadId, measurementEntries.boqItemId, measurementEntries.mbDate, measurementEntries.id);
+  const summary: Record<string, number> = {};
+  for (const s of OMMAS_STATUSES) summary[s] = 0;
+  const byItem = new Map<number, any>();
+  for (const { entry, road, boq } of rows as any[]) {
+    const st = entry.ommasStatus || "Not Entered";
+    summary[st] = (summary[st] || 0) + 1;
+    if (!boq) continue;
+    if (!byItem.has(boq.id)) {
+      byItem.set(boq.id, {
+        boqItemId: boq.id, itemCode: boq.itemCode, sor: sorFromItemCode(boq.itemCode),
+        description: boq.description, unit: boq.unit, rate: parseFloat(String(boq.rate || 0)),
+        roadId: entry.roadId, roadCode: road?.roadId || "", roadName: road?.roadName || "",
+        rdxApprovedQty: 0, ommasQty: 0, hasOmmasData: false, entryCount: 0,
+        entries: [] as any[],
+      });
+    }
+    const g = byItem.get(boq.id);
+    g.entryCount++;
+    if (entry.status === "Approved") g.rdxApprovedQty += parseFloat(String(entry.calculatedQuantity || 0));
+    if (entry.ommasQty != null) {
+      g.ommasQty += parseFloat(String(entry.ommasQty));
+      g.hasOmmasData = true;
+    }
+    g.entries.push({
+      id: entry.id, mbNo: entry.mbNo, mbDate: entry.mbDate, status: entry.status,
+      locationFrom: entry.locationFrom, locationTo: entry.locationTo,
+      calculatedQuantity: parseFloat(String(entry.calculatedQuantity || 0)),
+      ommasRef: entry.ommasRef || "", ommasStatus: st,
+      ommasQty: entry.ommasQty != null ? String(entry.ommasQty) : "",
+      ommasRemarks: entry.ommasRemarks || "",
+      ommasSourceRef: entry.ommasSourceRef || "", ommasPrintDate: entry.ommasPrintDate || "",
+      ommasUpdatedBy: entry.ommasUpdatedBy || "",
+    });
+  }
+  const out = Array.from(byItem.values()).map((g) => {
+    const calc = reconciliationCalc({
+      rdxApprovedQty: g.rdxApprovedQty, ommasQty: g.ommasQty, hasOmmasData: g.hasOmmasData,
+    });
+    return { ...g, ...calc };
+  });
+  out.sort((a, b) => Number(b.isMismatch) - Number(a.isMismatch) || Math.abs(b.differenceQty) - Math.abs(a.differenceQty));
+  return { rows: out, summary };
+}
+
 export async function createMeasurement(data: InsertMeasurementEntry, actor: EmbActor) {
   const db = await getDb();
   if (!db) throw new Error("Database not connected");
@@ -1097,8 +1455,45 @@ export async function updateMeasurement(id: number, data: Partial<InsertMeasurem
     if (!check.ok) throw new Error(check.error);
   }
 
+  // --- Deviation guard (Phase 2): non-admin cannot approve beyond
+  // agreement + sanctioned deviation; Admin/GM is never blocked and the
+  // override is written to the audit log. ---
+  let deviationOverrideNote: string | null = null;
+  if (toStatus === "Approved" && (fromStatus !== "Approved" || calculatedQty !== parseFloat(String(current.calculatedQuantity)))) {
+    try {
+      const boqRows = await db.select().from(boqItems).where(eq(boqItems.id, current.boqItemId)).limit(1);
+      if (boqRows.length) {
+        const boq = boqRows[0];
+        const revisedQty = boq.revisedQuantity != null ? parseFloat(String(boq.revisedQuantity)) : null;
+        const agreementQty = revisedQty != null && revisedQty > 0 ? revisedQty : parseFloat(String(boq.contractQuantity || 0));
+        const opening = await openingQtyByBoqItem(db, current.projectId);
+        const sanctioned = await sanctionedQtyByBoqItem(db, current.projectId);
+        const approvedMap = await approvedQtyByBoqItem(db, current.projectId);
+        const oldApprovedQty = fromStatus === "Approved" ? parseFloat(String(current.calculatedQuantity)) : 0;
+        const cumulativeAfter = (opening.get(current.boqItemId) || 0)
+          + ((approvedMap.get(current.boqItemId) || 0) - oldApprovedQty)
+          + calculatedQty;
+        const devCheck = validateDeviationApprove({
+          actorRole: actor.role, sor: sorFromItemCode(boq.itemCode),
+          rate: parseFloat(String(boq.rate || 0)), unit: boq.unit,
+          agreementQty, sanctionedQty: sanctioned.get(current.boqItemId) || 0,
+          cumulativeAfterQty: cumulativeAfter,
+        });
+        if (!devCheck.ok) throw new Error(devCheck.error);
+        if (devCheck.adminOverride) {
+          deviationOverrideNote = `Deviation override by Admin/GM: SOR ${sorFromItemCode(boq.itemCode)} @ ₹${boq.rate}/${boq.unit}, cumulative ${devCheck.calc.cumulativeQty} > allowed ${devCheck.calc.allowedQty} (agreement ${devCheck.calc.agreementQty} + sanctioned ${devCheck.calc.sanctionedQty})`;
+        }
+      }
+    } catch (err: any) {
+      // A named deviation block must stop the approval; a missing-table
+      // error pre-migration must not break the existing workflow.
+      if (String(err?.message || "").startsWith("Deviation not sanctioned")) throw err;
+      console.warn("[e-MB deviation guard] skipped", err);
+    }
+  }
+
   const label = actorLabel(actor);
-  const { submittedBy: _ignoredSubmittedBy, checkedBy: _ignoredCheckedBy, ...safeData } = data as any;
+  const { submittedBy: _i1, checkedBy: _i2, ommasRef: _i3, ommasStatus: _i4, ommasQty: _i5, ommasRemarks: _i6, ommasSourceRef: _i7, ommasPrintDate: _i8, ommasUpdatedAt: _i9, ommasUpdatedBy: _i10, ...safeData } = data as any;
   const identityPatch: Partial<InsertMeasurementEntry> = {};
   if (toStatus === "Submitted" && fromStatus !== "Submitted") identityPatch.submittedBy = label;
   if (toStatus === "Checked" || toStatus === "Approved") identityPatch.checkedBy = label;
@@ -1145,7 +1540,7 @@ export async function updateMeasurement(id: number, data: Partial<InsertMeasurem
     oldStatus: fromStatus, newStatus: toStatus,
     oldQuantity: String(current.calculatedQuantity), newQuantity: String(calculatedQty),
     oldRate: String(current.rate), newRate: String(rate),
-    remarks: data.remarks ?? null,
+    remarks: [data.remarks, deviationOverrideNote].filter(Boolean).join(" • ") || null,
   });
 
   return res;
@@ -3077,6 +3472,10 @@ export async function getRaBillExportData(params: {
     ? and(eq(roads.projectId, params.projectId), sql`${roads.id} IN (${sql.join(params.roadIds.map(id => sql`${id}`), sql`, `)})`)
     : eq(roads.projectId, params.projectId);
   const roadRows = await db.select().from(roads).where(roadCond).orderBy(roads.id);
+  // Phase 2: paper-MB opening balances (zero when none recorded, so the
+  // export is then identical to before). Previous = opening + Approved
+  // entries before periodFrom.
+  const openingByItem = await openingQtyByBoqItem(db, params.projectId);
 
   const result: Array<{
     roadId: number;
@@ -3098,6 +3497,7 @@ export async function getRaBillExportData(params: {
         depth: number | null;
         quantity: number;
       }>;
+      openingQty: number;
       previousQty: number;
       currentQty: number;
       uptoQty: number;
@@ -3142,14 +3542,29 @@ export async function getRaBillExportData(params: {
       else g.prevMeasurements.push({ entry, boq } as any);
     }
 
+    // Items with only an opening balance (no Approved e-MB yet) must still
+    // appear in the abstract Previous column.
+    if (openingByItem.size > 0) {
+      const roadBoq = await db.select().from(boqItems).where(eq(boqItems.roadId, road.id));
+      for (const boq of roadBoq) {
+        const oq = openingByItem.get(boq.id) || 0;
+        if (oq > 0 && !byItem.has(boq.id)) {
+          byItem.set(boq.id, { boq, prevMeasurements: [], currMeasurements: [] });
+        }
+      }
+    }
+
     const items: typeof result[0]["items"] = [];
     let roadPrev = 0, roadCurr = 0, roadUpto = 0;
 
     for (const [boqId, g] of Array.from(byItem.entries())) {
       const rate = parseFloat(String(g.boq.rate || "0"));
-      const prevQty = g.prevMeasurements.reduce((s: number, r: any) => s + parseFloat(String(r.entry.calculatedQuantity || "0")), 0);
-      const currQty = g.currMeasurements.reduce((s: number, r: any) => s + parseFloat(String(r.entry.calculatedQuantity || "0")), 0);
-      const uptoQty = prevQty + currQty;
+      const openingQty = openingByItem.get(boqId) || 0;
+      const prevApprovedQty = g.prevMeasurements.reduce((s: number, r: any) => s + parseFloat(String(r.entry.calculatedQuantity || "0")), 0);
+      const currQtyRaw = g.currMeasurements.reduce((s: number, r: any) => s + parseFloat(String(r.entry.calculatedQuantity || "0")), 0);
+      const { previousQty: prevQty, currentQty: currQty, uptoQty } = abstractQuantities({
+        openingQty, previousApprovedQty: prevApprovedQty, currentQty: currQtyRaw,
+      });
 
       if (uptoQty <= 0) continue;
 
@@ -3199,6 +3614,7 @@ export async function getRaBillExportData(params: {
         unit: g.boq.unit || "",
         rate,
         measurements,
+        openingQty: parseFloat(openingQty.toFixed(3)),
         previousQty: parseFloat(prevQty.toFixed(3)),
         currentQty: parseFloat(currQty.toFixed(3)),
         uptoQty: parseFloat(uptoQty.toFixed(3)),

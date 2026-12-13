@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useRole } from "../components/AppLayout";
+import EmbPhase2Sections from "../components/EmbPhase2Sections";
 
 export default function EmbPage() {
   const { role } = useRole();
@@ -429,6 +430,11 @@ export default function EmbPage() {
                             By: {mb.submittedBy}
                           </span>
                         )}
+                        <span className="block text-[9px] mt-1">
+                          <span className={`px-1.5 py-0.5 rounded font-bold ${!mb.ommasStatus || mb.ommasStatus === "Not Entered" ? "bg-slate-100 text-slate-400" : "bg-blue-100 text-blue-800"}`}>
+                            OMMAS: {mb.ommasStatus || "Not Entered"}
+                          </span>
+                        </span>
                         {mb.checkedBy && (
                           <span className="block text-[9px] text-slate-400 max-w-[150px] truncate" title={`Checked by ${mb.checkedBy}`}>
                             Checked: {mb.checkedBy}
@@ -486,6 +492,9 @@ export default function EmbPage() {
           </table>
         </div>
       </div>
+
+      {/* Phase 2: Opening Balance / Deviation / OMMAS Reconciliation */}
+      <EmbPhase2Sections projectId={activeProjectId} isAdmin={isAdmin} roads={roads} />
 
       {/* Modal: New Measurement Sheet */}
       {isAddOpen && (

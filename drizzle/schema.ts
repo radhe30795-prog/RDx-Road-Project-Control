@@ -302,6 +302,18 @@ export const measurementEntries = mysqlTable("measurement_entries", {
   submittedBy: varchar("submittedBy", { length: 120 }),
   checkedBy: varchar("checkedBy", { length: 120 }),
   remarks: text("remarks"),
+  // OMMAS reconciliation (Phase 2): department-side mirror of this entry.
+  // Null/Not Entered until someone records the OMMAS position; never auto-filled.
+  ommasRef: varchar("ommasRef", { length: 100 }),
+  ommasStatus: mysqlEnum("ommasStatus", ["Not Entered", "Entered", "Checked", "Approved", "Billed", "Paid", "Returned"]).default("Not Entered").notNull(),
+  ommasQty: decimal("ommasQty", { precision: 14, scale: 3 }),
+  ommasRemarks: text("ommasRemarks"),
+  // User has no OMMAS login: values are typed in from the department
+  // (PIU) printout/PDF, so each entry traces to that source document.
+  ommasSourceRef: varchar("ommasSourceRef", { length: 255 }), // print/abstract reference
+  ommasPrintDate: varchar("ommasPrintDate", { length: 20 }),
+  ommasUpdatedAt: timestamp("ommasUpdatedAt"),
+  ommasUpdatedBy: varchar("ommasUpdatedBy", { length: 255 }),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });
@@ -333,6 +345,78 @@ export const measurementAuditLog = mysqlTable("measurement_audit_log", {
 
 export type MeasurementAuditLog = typeof measurementAuditLog.$inferSelect;
 export type InsertMeasurementAuditLog = typeof measurementAuditLog.$inferInsert;
+
+/**
+ * 4D-b. e-MB OPENING BALANCE (OMMAS-level Phase 2)
+ * Quantity billed on paper MB before e-MB started, per project+road+BOQ
+ * item. One row per item. Default: no row = zero. WARNING: entering a
+ * quantity that already exists as Approved e-MB entries double-counts it
+ * in every RA abstract; the UI shows existing Approved qty beside the form.
+ */
+export const embOpeningBalances = mysqlTable("emb_opening_balances", {
+  id: int("id").autoincrement().primaryKey(),
+  projectId: int("projectId").notNull(),
+  roadId: int("roadId").notNull(),
+  boqItemId: int("boqItemId").notNull(),
+  openingQty: decimal("openingQty", { precision: 14, scale: 3 }).default("0.000").notNull(),
+  asOnDate: varchar("asOnDate", { length: 20 }),
+  sourceRef: varchar("sourceRef", { length: 255 }), // paper MB no / last RA bill no
+  remarks: text("remarks"),
+  enteredBy: varchar("enteredBy", { length: 255 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type EmbOpeningBalance = typeof embOpeningBalances.$inferSelect;
+export type InsertEmbOpeningBalance = typeof embOpeningBalances.$inferInsert;
+
+/**
+ * 4D-c. e-MB DEVIATION RECORDS (OMMAS-level Phase 2)
+ * Sanction record for quantity beyond agreement. Sanctioned total for an
+ * item = sum of sanctionedQty over rows with status Sanctioned.
+ */
+export const embDeviations = mysqlTable("emb_deviations", {
+  id: int("id").autoincrement().primaryKey(),
+  projectId: int("projectId").notNull(),
+  roadId: int("roadId").notNull(),
+  boqItemId: int("boqItemId").notNull(),
+  excessQtySnapshot: decimal("excessQtySnapshot", { precision: 14, scale: 3 }),
+  sanctionedQty: decimal("sanctionedQty", { precision: 14, scale: 3 }).default("0.000").notNull(),
+  reason: text("reason"),
+  sanctionRef: varchar("sanctionRef", { length: 255 }),
+  sanctionDate: varchar("sanctionDate", { length: 20 }),
+  status: mysqlEnum("status", ["Proposed", "Sanctioned", "Rejected"]).default("Proposed").notNull(),
+  remarks: text("remarks"),
+  enteredBy: varchar("enteredBy", { length: 255 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type EmbDeviation = typeof embDeviations.$inferSelect;
+export type InsertEmbDeviation = typeof embDeviations.$inferInsert;
+
+/**
+ * 4D-d. e-MB CHANGE LOG for opening-balance / deviation records (Phase 2).
+ * Append-only, same spirit as measurement_audit_log (which is per-entry).
+ */
+export const embChangeLog = mysqlTable("emb_change_log", {
+  id: int("id").autoincrement().primaryKey(),
+  entityType: varchar("entityType", { length: 32 }).notNull(), // opening-balance | deviation
+  entityId: int("entityId"),
+  projectId: int("projectId"),
+  roadId: int("roadId"),
+  boqItemId: int("boqItemId"),
+  actor: varchar("actor", { length: 255 }).notNull(),
+  actorRole: varchar("actorRole", { length: 64 }),
+  action: varchar("action", { length: 64 }).notNull(), // create | update | delete
+  oldQuantity: decimal("oldQuantity", { precision: 14, scale: 3 }),
+  newQuantity: decimal("newQuantity", { precision: 14, scale: 3 }),
+  remarks: text("remarks"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export type EmbChangeLog = typeof embChangeLog.$inferSelect;
+export type InsertEmbChangeLog = typeof embChangeLog.$inferInsert;
 
 /**
  * 4E. MATERIAL CONSUMPTION VARIANCE
