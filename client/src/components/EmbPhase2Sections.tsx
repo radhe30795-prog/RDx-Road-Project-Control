@@ -84,7 +84,8 @@ export default function EmbPhase2Sections(props: {
   const [importRows, setImportRows] = useState<OpeningImportRow[]>([]);
   const [importPreview, setImportPreview] = useState<OpeningImportPreview | null>(null);
   const [importParseErrors, setImportParseErrors] = useState<string[]>([]);
-  const [importMode, setImportMode] = useState<"replace" | "skip">("replace");
+  const [importMode, setImportMode] = useState<"replace" | "skip" | "fresh">("replace");
+  const [freshConfirmed, setFreshConfirmed] = useState(false);
   const [importResult, setImportResult] = useState<any | null>(null);
 
   const downloadOpeningTemplate = () => {
@@ -140,9 +141,11 @@ export default function EmbPhase2Sections(props: {
     if (!projectId || !importPreview) return;
     const s = importPreview.summary;
     if (!window.confirm(
-      `Import opening balances?\nMatched: ${s.matched} items, amount ₹${fmt(importMode === "replace" ? s.amountToWriteReplace : s.amountToWriteSkip, 2)}\n` +
-      `Mode: ${importMode === "replace" ? "Replace existing opening for matched items" : "Skip items that already have an opening balance"}\n` +
-      `Unmatched/rejected rows will NOT be imported.`
+      importMode === "fresh"
+        ? `FRESH REPLACE - purana sab hatega!\nIs project ki saari purani e-MB entries aur purana opening balance DELETE ho jayega, phir ye file full cumulative ke roop me chadhegi.\nMatched: ${s.matched} items, total ₹${fmt(s.amountToWriteReplace, 2)}\nUnmatched rows import nahi hongi. Pakka?`
+        : `Import opening balances?\nMatched: ${s.matched} items, amount ₹${fmt(importMode === "replace" ? s.amountToWriteReplace : s.amountToWriteSkip, 2)}\n` +
+          `Mode: ${importMode === "replace" ? "Replace existing opening for matched items" : "Skip items that already have an opening balance"}\n` +
+          `Unmatched/rejected rows will NOT be imported.`
     )) return;
     try {
       const res: any = await importOpening.mutateAsync({
@@ -457,11 +460,21 @@ export default function EmbPhase2Sections(props: {
                       <input type="radio" checked={importMode === "skip"} onChange={() => setImportMode("skip")} />
                       Skip items that already have an opening balance
                     </label>
+                    <label className="flex items-center gap-1.5 font-bold text-red-700">
+                      <input type="radio" checked={importMode === "fresh"} onChange={() => { setImportMode("fresh"); setFreshConfirmed(false); }} />
+                      FRESH REPLACE — purani e-MB entry + purana opening hatakar sirf ye file
+                    </label>
                     <span className="font-bold text-slate-800">
-                      Will write: ₹{fmt(importMode === "replace" ? importPreview.summary.amountToWriteReplace : importPreview.summary.amountToWriteSkip, 2)}
+                      Will write: ₹{fmt(importMode === "skip" ? importPreview.summary.amountToWriteSkip : importPreview.summary.amountToWriteReplace, 2)}
                     </span>
+                    {importMode === "fresh" && (
+                      <label className="flex items-center gap-1.5 font-bold text-red-700 bg-red-50 border border-red-200 rounded px-2 py-1.5 w-full">
+                        <input type="checkbox" checked={freshConfirmed} onChange={(e) => setFreshConfirmed(e.target.checked)} />
+                        Samajh gaya: is project ki purani saari e-MB entries aur purana opening balance delete hoga, sirf is file ka cumulative rahega.
+                      </label>
+                    )}
                     <button onClick={handleConfirmOpeningImport}
-                      disabled={importOpening.isPending || importPreview.summary.matched === 0}
+                      disabled={importOpening.isPending || importPreview.summary.matched === 0 || (importMode === "fresh" && !freshConfirmed)}
                       className={`${btnPrimary} ml-auto`}>
                       {importOpening.isPending ? "Importing…" : `Confirm Import (${importPreview.summary.matched} items)`}
                     </button>
@@ -472,6 +485,7 @@ export default function EmbPhase2Sections(props: {
               {importResult && (
                 <div className="text-[11px] bg-emerald-50 border border-emerald-200 rounded p-2 text-emerald-800">
                   Import complete ({importResult.mode}): {importResult.created} created, {importResult.updated} updated,
+                  {importResult.mode === "fresh" ? ` purani ${importResult.freshDeletedEntries ?? 0} e-MB entries + ${importResult.freshDeletedOpening ?? 0} opening rows hatayi gayi,` : ""}
                   {" "}{importResult.skippedExisting} skipped, amount ₹{fmt(importResult.writtenAmount, 2)}.
                   {importResult.unmatched?.length > 0 && (
                     <span className="block text-red-700 mt-1">

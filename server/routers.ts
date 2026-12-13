@@ -837,7 +837,7 @@ export const appRouter = router({
     importOpeningBalances: roleProcedure(["admin"])
       .input(z.object({
         projectId: z.number(),
-        mode: z.enum(["replace", "skip"]).default("replace"),
+        mode: z.enum(["replace", "skip", "fresh"]).default("replace"),
         rows: z.array(z.object({
           rowNumber: z.number(),
           roadCode: z.string().max(80),

@@ -1356,7 +1356,7 @@ export async function deleteOpeningBalance(id: number, actor: EmbActor) {
 export async function importOpeningBalances(
   projectId: number,
   rows: OpeningImportRow[],
-  mode: "replace" | "skip",
+  mode: "replace" | "skip" | "fresh",
   actor: EmbActor
 ) {
   const db = await getDb();
@@ -1377,6 +1377,35 @@ export async function importOpeningBalances(
   });
 
   const label = actorLabel(actor);
+
+  // FRESH REPLACE (Admin only, explicit user choice in preview): remove
+  // this project's old e-MB measurement entries and old opening balances
+  // first, then write the file as the full cumulative. Scoped strictly
+  // to this projectId - other projects are never touched. Never runs on
+  // deploy or by default; only when mode === "fresh" is confirmed.
+  let freshDeletedEntries = 0;
+  let freshDeletedOpening = 0;
+  if (mode === "fresh") {
+    if (preview.summary.matched === 0) {
+      throw new Error("Fresh replace aborted: no matched rows in file, nothing deleted.");
+    }
+    const oldEntries = await db.select({ id: measurementEntries.id })
+      .from(measurementEntries)
+      .where(eq(measurementEntries.projectId, projectId));
+    freshDeletedEntries = oldEntries.length;
+    freshDeletedOpening = existingRows.length;
+    await db.delete(measurementEntries)
+      .where(eq(measurementEntries.projectId, projectId));
+    await db.delete(embOpeningBalances)
+      .where(eq(embOpeningBalances.projectId, projectId));
+    existingRows.length = 0;
+    await logEmbChange({
+      entityType: "opening-balance", entityId: null, projectId,
+      actor, action: "fresh-replace-reset",
+      remarks: `Fresh replace import: deleted ${freshDeletedEntries} old e-MB entries and ${freshDeletedOpening} old opening rows for this project before writing full cumulative file`,
+    });
+  }
+
   let written = 0;
   let updated = 0;
   let skippedExisting = 0;
@@ -1436,7 +1465,9 @@ export async function importOpeningBalances(
   // road progress immediately — dashboard/BOQ/reports need no Sync press.
   const propagated = await propagateOpeningToBoq(db, {
     projectId,
-    boqItemIds: writtenBoqItemIds,
+    // Fresh: recompute every BOQ item so executed on items absent from
+    // the file also resets to the fresh cumulative (opening only).
+    boqItemIds: mode === "fresh" ? boqRows.map((b: any) => b.id) : writtenBoqItemIds,
   });
 
   return {
@@ -1445,6 +1476,8 @@ export async function importOpeningBalances(
     created: written,
     updated,
     skippedExisting,
+    freshDeletedEntries,
+    freshDeletedOpening,
     propagated,
     writtenAmount: parseFloat(writtenAmountParts.reduce((s, a) => s + a, 0).toFixed(2)),
     unmatched: preview.rows
