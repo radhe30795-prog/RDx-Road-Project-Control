@@ -154,3 +154,25 @@ export function billedDifference(params: {
     ? { difference, kind: "pending" }
     : { difference, kind: "billed-exceeds-erp" };
 }
+
+/**
+ * Overall project progress %: VALUE-WEIGHTED, never a plain average of
+ * road percentages (a small road at 0% must not drag down a large road
+ * at 60%). Executed amount (opening net + Approved, per item floored
+ * at zero) over agreement BOQ amount (contract qty x rate). Executed
+ * is not capped per item here so the % tracks billed amount over
+ * agreement amount. Returns null when there is no priced BOQ.
+ */
+export function overallProgressPercent(items: RoadProgressItem[]): number | null {
+  let contractVal = 0;
+  let execVal = 0;
+  for (const it of items) {
+    const cq = it.contractQty || 0;
+    const rate = it.rate || 0;
+    if (cq <= 0 || rate <= 0) continue;
+    contractVal += cq * rate;
+    execVal += Math.max(0, it.executedQty || 0) * rate;
+  }
+  if (contractVal <= 0) return null;
+  return parseFloat(Math.min(100, (execVal / contractVal) * 100).toFixed(2));
+}

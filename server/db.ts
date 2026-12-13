@@ -75,6 +75,7 @@ import {
   executedWithOpening,
   mergeExecutedByItem,
   roadProgressPercent,
+  overallProgressPercent,
   theoreticalConsumptionQty,
 } from "../shared/openingPropagation";
 
@@ -2434,9 +2435,28 @@ export async function getDashboardStats(projectId?: number) {
   const notStartedActivities = actList.filter(a => a.status === "Not Started").length;
   const overdueActivities = actList.filter(a => a.status === "Overdue").length;
 
-  const overallPhysicalProgress = roadList.length > 0
-    ? (roadList.reduce((acc, r) => acc + parseFloat(String(r.progress || 0)), 0) / roadList.length).toFixed(2)
-    : "0.00";
+  // Overall progress is VALUE-WEIGHTED: executed amount (net opening +
+  // Approved e-MB) over agreement BOQ amount. A plain average of road
+  // percentages understates progress when large roads are ahead.
+  const boqRowsAll = await db.select().from(boqItems);
+  const boqList = projectId ? boqRowsAll.filter((b: any) => b.projectId === projectId) : boqRowsAll;
+  const openingByItem = await openingQtyByBoqItem(db, projectId);
+  const approvedByItem = await approvedQtyByBoqItem(db, projectId);
+  const overallPct = overallProgressPercent(
+    boqList.map((b: any) => ({
+      contractQty: parseFloat(String(b.contractQuantity || 0)),
+      // opening + Approved where either exists, else stored executed
+      // (manual/imported executed on items with no e-MB yet).
+      executedQty: (openingByItem.has(b.id) || approvedByItem.has(b.id))
+        ? executedWithOpening({
+            openingQty: openingByItem.get(b.id) || 0,
+            approvedQty: approvedByItem.get(b.id) || 0,
+          })
+        : parseFloat(String(b.executedQuantity || 0)),
+      rate: parseFloat(String(b.rate || 0)),
+    }))
+  );
+  const overallPhysicalProgress = (overallPct ?? 0).toFixed(2);
 
   const hindList = (await db.select().from(hindrances)).filter(h => !projectId || (h as any).projectId === projectId);
   const todayStr = new Date().toISOString().split("T")[0];

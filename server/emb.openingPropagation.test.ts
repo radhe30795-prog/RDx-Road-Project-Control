@@ -6,6 +6,7 @@ import {
   executedWithOpening,
   measurementValueWithOpening,
   mergeExecutedByItem,
+  overallProgressPercent,
   roadProgressPercent,
   theoreticalConsumptionQty,
 } from "../shared/openingPropagation";
@@ -166,5 +167,21 @@ describe("negative adjustment opening (net delta)", () => {
       { contractQty: 100, executedQty: 50, rate: 10 },
     ]);
     expect(pct).toBe(25);
+  });
+});
+
+describe("overall progress value-weighted", () => {
+  it("weights by BOQ value, not plain road average", () => {
+    // Big road 60% of 900 value, small road 0% of 100: plain average
+    // would say 30%, value-weighted says 54%.
+    const pct = overallProgressPercent([
+      { contractQty: 90, executedQty: 54, rate: 10 },
+      { contractQty: 10, executedQty: 0, rate: 10 },
+    ]);
+    expect(pct).toBe(54);
+  });
+  it("negative adjustment executed floors at zero, no priced BOQ = null", () => {
+    expect(overallProgressPercent([{ contractQty: 10, executedQty: -2, rate: 10 }])).toBe(0);
+    expect(overallProgressPercent([])).toBeNull();
   });
 });
